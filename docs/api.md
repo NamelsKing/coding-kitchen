@@ -75,3 +75,7 @@ Limits are enforced before accepting archives or allocating transfer buffers.
 Peer keys are authenticated on the wire; modifying a local whitelist cannot
 make other peers approve it. Never expose the private store or raw task records
 through a shared HTTP endpoint.
+
+The terminal implementation separates outgoing and incoming tasks and omits the
+invite secret from ordinary view snapshots. Reveal/copy is an explicit local UI
+action. Keep actual task output private when capturing your own sessions.

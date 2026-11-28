@@ -1,5 +1,7 @@
 # Coding Kitchen
 
+<img src="docs/logo.svg" width="102" alt="Chef's hat with a C" />
+
 [![version](https://img.shields.io/badge/version-0.1.0-yellow)](package.json)
 [![CI](https://github.com/NamelsKing/coding-kitchen/actions/workflows/ci.yml/badge.svg)](https://github.com/NamelsKing/coding-kitchen/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/badge/npm-not%20published-lightgrey)](package.json)
@@ -15,9 +17,12 @@ code, a verified change archive to review and test locally.
 **Early alpha.** No account sharing, hosted task server or shared GitHub credentials.
 This delegates work to a teammate's CLI; it does not move credits between accounts.
 
-![Two dashboard states: a teammate cooking a task, then verified changes ready for local review. Uses mocked demo data.](docs/kitchen-demo.gif)
+![Live local Codex workflow: invite Mia, Sam and Leo, approve cooks, configure pickup and receive verified code.](docs/kitchen-demo.gif)
 
-The GIF is the actual dashboard's reproducible **mock demo**, not a live provider run.
+Recorded from **three independent local peer processes with real Codex work**:
+invite → admission → settings → incoming task → returned code. Mia, Sam and Leo
+are aliases on one machine using the existing local account, not separate
+allowance pools. Captures are edited for time; the invite stays hidden.
 
 ## Run
 
@@ -52,12 +57,31 @@ been published to npm; there is no `npx` install or automatic publishing workflo
 
 ## Cook together
 
-The right panel lists cooks and people waiting for admission. The creator uses
-`/admit KEY_PREFIX` to approve each initial cook. `/lock` closes setup. After
+**Outgoing** shows work you requested and its accepting cook. **Incoming** shows
+offers, tasks you are executing, and available work from other cooks. The right
+panel lists cooks and people waiting for admission.
+
+Use **Tab / ← →** to choose a panel and **↑ ↓** to select a row. Press **n** to
+write a task, **/** for a command, and **Esc** to return to navigation. Ordinary
+letters never invoke shortcuts while you are typing.
+
+On an incoming offer, **a** accepts and **d** declines; **c** claims available
+work. Select a cook and press **Enter** to address your next task to them.
+`/to COOK_PREFIX` does the same; `/to auto` restores automatic selection.
+
+Press **s** for Settings: selected CLI, manual/automatic pickup, allowance
+disclosure, title visibility, source repository and allowance refresh. CLI,
+pickup and allowance preferences persist locally; source/title/destination
+choices apply to the current session.
+
+Press **i** for Invite. The private invite is hidden by default: **c** copies it
+locally and **v** reveals/hides it. New peers still need admission. In Cooks,
+select a waiting cook and press **a**, or use `/admit KEY_PREFIX`.
+`/lock` closes setup. After
 locking, admissions/removals need a strict majority of **all** approved keys,
 including offline cooks. Any approved cook can propose a membership change.
 
-Type a question at the bottom. Coding recipes use a clean committed repository:
+Press **n** to type a question at the bottom. Coding recipes use a clean committed repository:
 
 ```text
 /repo /absolute/path/to/my-project
@@ -94,7 +118,7 @@ assigns it or another cook can `/claim RECIPE`.
 `/question` switches back to text-only tasks. `/share-title on` opts into showing
 the next recipe title to other approved cooks; titles are private by default.
 `/limits on` discloses allowance; `/harness codex|claude|cursor|pi` switches an idle
-cook. `/usage`, `/invite`, `/suggest FULL_KEY NAME`, `/remove KEY`, `/vote ID yes|no`,
+cook. `/config`, `/usage`, `/invite`, `/suggest FULL_KEY NAME`, `/remove KEY`, `/vote ID yes|no`,
 `/help` and `/quit` cover the remaining controls. ID prefixes must be unambiguous.
 
 ## Privacy and trust
@@ -131,7 +155,7 @@ Peer-disclosed allowance is self-reported, not an attestation.
 npm run check
 npm test
 npm run test:network
-npm run dev -- demo                 # actual TUI, mocked data, no network/model
+npm run dev -- demo                 # labeled UI test fixture; no network/model
 npm run test:live -- --allow-live codex
 npm run test:live:recipe -- --allow-live  # one real Codex code task, synthetic source
 ```
@@ -141,8 +165,11 @@ model. Live checks are opt-in and use your existing local CLI account. Missing
 CLI/sign-in and refusal are reported as failures. No keys or login tokens are
 copied to another cook. See the [TypeScript API](docs/api.md).
 
-`npm run demo:frames` renders the same dashboard for documentation. With FFmpeg
-installed, the two `.local/demo-frames/*.png` frames can be assembled into the
-README GIF. Demo data is explicitly mocked; it is never recorded as real activity.
+`npm run demo:frames` renders labeled UI fixtures for development. They are
+separate from the live showcase. `npm run demo:live -- --allow-live` starts three
+independent local cooks and runs two bounded Codex tasks with synthetic source.
+It records invitation/admission, configuration, task acceptance and verified
+results under a private `.local/showcase-…` directory. All cooks use the existing
+local CLI account; no credentials are transferred. Invite secrets stay masked.
 
 MIT licensed.

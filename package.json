@@ -31,6 +31,7 @@
     "test:live": "node --import tsx scripts/live-check.ts",
     "test:live:recipe": "node --import tsx scripts/live-recipe.ts",
     "demo:frames": "FORCE_COLOR=1 node --import tsx scripts/render-demo.tsx",
+    "demo:live": "FORCE_COLOR=3 node --import tsx scripts/live-showcase.tsx",
     "dev": "node --import tsx src/cli.tsx",
     "prepack": "npm run build"
   },

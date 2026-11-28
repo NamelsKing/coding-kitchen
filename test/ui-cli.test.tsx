@@ -14,8 +14,8 @@ const execute = promisify(execFile);
 test('real dashboard renders both cooking and review states, with no provider/network access', () => {
   const cooking = renderToString(<Dashboard view={demoView()} columns={108} />, { columns: 108 });
   const served = renderToString(<Dashboard view={demoView(true)} columns={108} />, { columns: 108 });
-  for (const word of ['CODING KITCHEN', 'COOKS', 'MY RECIPES', 'THE PASS', 'MANUAL', 'MOCK DEMO']) assert.ok(cooking.includes(word));
-  assert.ok(cooking.includes('COOKING')); assert.ok(served.includes('Your checkout is untouched'));
+  for (const word of ['CODING KITCHEN', 'COOKS', 'OUTGOING', 'INCOMING', 'manual pickup', 'TEST FIXTURE']) assert.ok(cooking.includes(word));
+  assert.ok(cooking.includes('working')); assert.ok(served.includes('Your checkout is untouched'));
   assert.ok(served.includes('/apply')); assert.notEqual(cooking, served);
   const narrow = renderToString(<Dashboard view={demoView()} columns={76} />, { columns: 76 });
   assert.ok(narrow.includes('COOKS'));

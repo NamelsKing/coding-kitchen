@@ -3,65 +3,115 @@ import { Box, Text, useInput } from 'ink';
 import TextInput from 'ink-text-input';
 import { EventEmitter } from 'node:events';
 import type { RequestPermissionRequest } from '@agentclientprotocol/sdk';
-import { terminalText, remainingPercent } from './harness.js';
+import { terminalText } from './harness.js';
 import type { KitchenSession } from './session.js';
+import { CHEF_PIXELS, HAT_PIXELS, PixelSprite } from './brand.js';
+import { sessionView, taskRows, type DashboardView } from './view.js';
+import { initialNavigation, navigate, type Navigation } from './navigation.js';
+import { copyText } from './clipboard.js';
+import { encodeInvite } from './membership.js';
+import type { CommandResult } from './commands.js';
+export { sessionView } from './view.js';
+export type { DashboardView } from './view.js';
 
-export interface RecipeView { id: string; title: string; state: string; day: string; mine: boolean; text: string; note: string }
-export interface DashboardView {
-  kitchen: string; locked: boolean; self: string; key: string; harness: string; auto: boolean; quota: string;
-  cooks: { key: string; name: string; status: string; allowance: string }[];
-  recipes: RecipeView[]; available: { id: string; title: string; state: string }[];
-  admissions: { key: string; name: string }[]; proposals: { id: string; summary: string; votes: number }[];
-  notice: string; repository: string | null; selected: string | null; permission: string | null; demo?: boolean;
-}
-const short = (text: string): string => text.slice(0, 8);
 const tint = (state: string): string => state === 'done' ? 'green' : ['failed', 'cancelled'].includes(state) ? 'red' : state === 'cooking' ? 'yellow' : 'cyan';
-const states: Record<string, string> = { cooking: 'COOKING', done: 'SERVED', offered: 'AT THE PASS', queued: 'ON THE MENU', interrupted: 'NEEDS A COOK', failed: 'BURNT', declined: 'PASSED', cancelled: 'CANCELLED' };
-
-export function Dashboard({ view, input = '', onInput = () => {}, onSubmit = () => {}, columns = 108, interactive = false }: {
-  view: DashboardView; input?: string; onInput?(value: string): void; onSubmit?(value: string): void; columns?: number; interactive?: boolean;
+const states: Record<string, string> = { cooking: 'working', done: 'done', offered: 'offered', queued: 'queued', interrupted: 'interrupted', failed: 'failed', declined: 'declined', cancelled: 'cancelled', available: 'available' };
+function visible<T>(rows: T[], selected: number, count: number): { rows: T[]; offset: number } {
+  const offset = Math.max(0, Math.min(Math.max(0, rows.length - count), selected - count + 1));
+  return { rows: rows.slice(offset, offset + count), offset };
+}
+function RecipeTable({ view, panel, nav }: { view: DashboardView; panel: 'outgoing' | 'incoming'; nav: Navigation }): React.JSX.Element {
+  const all = taskRows(view, panel), selected = Math.min(nav.rows[panel], all.length - 1), page = visible(all, selected, 3), focus = nav.panel === panel && !nav.composing;
+  return <Box flexDirection="column" borderStyle="round" borderColor={focus ? 'cyan' : 'gray'} paddingX={1} minHeight={8}>
+    <Box justifyContent="space-between"><Text bold color={focus ? 'cyan' : 'white'}>{panel === 'outgoing' ? 'OUTGOING · work I sent' : 'INCOMING · work for me'}</Text><Text dimColor>{all.length}</Text></Box>
+    <Box><Text dimColor>{'  DATE   STATUS       '}{panel === 'outgoing' ? 'COOK       ' : 'FROM       '}TASK</Text></Box>
+    {page.rows.length ? page.rows.map((task, i) => <Box key={task.id}>
+      <Text color="cyan">{selected === page.offset + i ? '› ' : '  '}</Text>
+      <Box width={7}><Text dimColor>{task.day === 'TODAY' ? 'today' : task.day.slice(5)}</Text></Box>
+      <Box width={13}><Text color={tint(task.state)} wrap="truncate-end">{states[task.state]}</Text></Box>
+      <Box width={11}><Text wrap="truncate-end">{task.counterparty}</Text></Box>
+      <Box flexShrink={1}><Text bold={focus && selected === page.offset + i} wrap="truncate-end">{task.title}</Text></Box>
+    </Box>) : <Text dimColor>{panel === 'outgoing' ? 'No requests yet. Press n to send a task.' : 'Offers and available work appear here.'}</Text>}
+    {all.length > 3 && <Text dimColor>↑↓ scroll · {Math.max(0, selected) + 1}/{all.length}</Text>}
+  </Box>;
+}
+function Settings({ view, nav }: { view: DashboardView; nav: Navigation }): React.JSX.Element {
+  const rows = [
+    ['Coding CLI', view.harness, 'Each cook uses its own local CLI sign-in. ←/→ chooses an installed CLI.'],
+    ['Task pickup', view.auto ? 'Automatic' : 'Manual', 'Manual waits for your acceptance. Auto picks up the next offered task.'],
+    ['Share allowance', view.discloseAllowance ? 'On' : 'Off', 'Only remaining percentage is shared; account credits stay private.'],
+    ['Share task titles', view.titleShared ? 'On' : 'Off', 'Off keeps new task titles private to their participants.'],
+    ['Source repository', view.repository ?? 'None · text questions', 'Enter to choose a clean committed repository for your next code task.'],
+    ['Refresh allowance', 'Read now', 'Uses the selected CLI’s supported reader; unavailable stays unknown.'],
+  ];
+  return <Box flexDirection="column" borderStyle="round" borderColor="cyan" paddingX={2} paddingY={1} minHeight={25}>
+    <Text bold color="cyan">SETTINGS · {view.self}</Text><Text dimColor>↑↓ choose · Enter toggle · Esc back</Text>
+    {rows.map(([label, value], i) => <Box key={label} marginTop={1}><Box width={25}><Text color={i === nav.setting ? 'cyan' : 'white'} bold={i === nav.setting}>{i === nav.setting ? '› ' : '  '}{label}</Text></Box><Text color={i === nav.setting ? 'yellow' : 'white'}>{value}</Text></Box>)}
+    <Box marginTop={2} flexDirection="column"><Text>{rows[nav.setting]?.[2]}</Text><Text dimColor>CLI, pickup and allowance save locally. Source/title choices apply to this session.</Text></Box>
+  </Box>;
+}
+function Invite({ view, nav }: { view: DashboardView; nav: Navigation }): React.JSX.Element {
+  return <Box flexDirection="column" borderStyle="round" borderColor="cyan" paddingX={2} paddingY={1} minHeight={25}>
+    <Text bold color="cyan">INVITE A COOK</Text><Text dimColor>c copy private invite · v reveal/hide · Esc back</Text>
+    <Box marginY={2} borderStyle="round" borderColor="yellow" padding={1}><Text wrap="wrap">{nav.revealInvite ? view.inviteCode : 'CK1. [private invite hidden]'}</Text></Box>
+    <Text bold>1  Share the invite privately</Text><Text>   Teammate runs kitchen join INVITE --name NAME</Text>
+    <Box marginTop={1} flexDirection="column"><Text bold>2  Approve the new cook</Text><Text>   Open Cooks, select their key and press a.</Text></Box>
+    <Box marginTop={1} flexDirection="column"><Text bold>3  Lock the kitchen when your team is ready</Text><Text>   After locking, membership changes need a majority.</Text></Box>
+    <Box marginTop={2} flexDirection="column"><Text color="green">Approved: {view.cooks.filter(c => !c.pending).map(c => c.name).join(', ')}</Text><Text color="yellow">Waiting: {view.cooks.filter(c => c.pending).map(c => c.name).join(', ') || 'nobody'}</Text></Box>
+  </Box>;
+}
+function Help(): React.JSX.Element {
+  return <Box flexDirection="column" borderStyle="round" borderColor="cyan" padding={2} minHeight={25}>
+    <Text bold color="cyan">KITCHEN CONTROLS</Text><Text dimColor>Esc returns to tasks</Text>
+    <Text>{'\nTab / ← →    switch Outgoing, Incoming, Cooks\n↑ ↓          select a row; the detail follows your selection\nn            write a new task\n/            type a command; Esc leaves the composer\ns / i / ?    Settings / Invite / this help\n\nIncoming: a accept · d decline · c claim available work\nOutgoing: o choose a cook · h request a portable handoff\nCooks: a approve a waiting cook · l prepare /lock\n\n/show ID     select a task by ID\n/apply ID yes   apply after reviewing returned files\n/pr ID yes      commit/push this recipe and open your PR\n/vote ID yes|no   vote on a locked-kitchen proposal\n/cancel ID      cancel your task\n/question       send text-only questions\n/quit           close this instance'}</Text>
+  </Box>;
+}
+export function Dashboard({ view, navigation = initialNavigation(), input = '', onInput = () => {}, onSubmit = () => {}, columns = 112, interactive = false }: {
+  view: DashboardView; navigation?: Navigation; input?: string; onInput?(value: string): void; onSubmit?(value: string): void; columns?: number; interactive?: boolean;
 }): React.JSX.Element {
-  const active = view.recipes.find(recipe => recipe.id === view.selected) ?? view.recipes[0];
-  const days = [...new Set(view.recipes.filter(recipe => recipe.mine).map(recipe => recipe.day))].slice(0, 2);
+  const nav = navigation, rows = nav.panel === 'cooks' ? [] : taskRows(view, nav.panel);
+  const active = view.recipes.find(task => task.id === view.selected) ?? rows[Math.min(nav.rows[nav.panel], Math.max(0, rows.length - 1))];
+  const cookPage = visible(view.cooks, nav.rows.cooks, 4);
+  const selectedTask = nav.panel === 'cooks' ? null : rows[nav.rows[nav.panel]];
+  const chosenCook = view.cooks[nav.rows.cooks];
+  const cookActions = chosenCook?.pending ? 'a approve selected cook · i Invite' : chosenCook && chosenCook.key !== view.key ? `Enter send a task to ${chosenCook.name} · i Invite` : 'i Invite · l prepare kitchen lock';
+  const actions = nav.screen !== 'dashboard' ? 'Esc back · / commands' : nav.panel === 'cooks' ? cookActions : selectedTask?.state === 'offered' && nav.panel === 'incoming' ? 'a accept · d decline' : selectedTask?.state === 'available' ? 'c claim task' : selectedTask?.state === 'done' && nav.panel === 'outgoing' && selectedTask.kind === 'code' ? '/apply ID yes after review · /pr ID yes after local tests' : nav.panel === 'outgoing' ? 'o assign cook · h handoff · / for commands' : '/ for task commands';
   return <Box flexDirection="column" width={columns} paddingX={1}>
-    <Box justifyContent="space-between" marginTop={1}>
-      <Text bold color="yellow">▟██▙  CODING KITCHEN</Text><Text dimColor>v0.1.0 · {view.demo ? 'MOCK DEMO' : 'private P2P'}</Text>
+    <Box marginY={1} gap={2}>
+      <PixelSprite pixels={HAT_PIXELS} />
+      <Box flexDirection="column" justifyContent="center" width={columns - 23} height={6}>
+        <Box height={1} flexShrink={0} justifyContent="space-between"><Text bold color="yellow">CODING KITCHEN</Text><Text dimColor>v0.1.0 · {view.fixture ? 'TEST FIXTURE' : 'private P2P'}</Text></Box>
+        <Box height={1} flexShrink={0}><Text>{view.kitchen} <Text dimColor>· {view.locked ? 'locked / majority votes' : 'setup / creator approval'}</Text></Text></Box>
+        <Box height={1} flexShrink={0} marginTop={1} justifyContent="space-between"><Text><Text color="green">●</Text> {view.self} · {view.harness} · {view.auto ? 'auto pickup' : 'manual pickup'}</Text><Text dimColor>{view.quota}</Text></Box>
+        <Box height={1} flexShrink={0}><Text color="cyan">[Tab] Tasks / Cooks    [s] Settings    [i] Invite    [?] Help</Text></Box>
+      </Box>
     </Box>
-    <Text>      {view.kitchen} <Text color="cyan">{view.locked ? '[locked · majority votes]' : '[setup · creator admits]'}</Text></Text>
-    <Box marginY={1} justifyContent="space-between"><Text><Text color="green">●</Text> {view.self} · {view.harness} · pickup {view.auto ? 'AUTO' : 'MANUAL'}</Text><Text dimColor>{view.quota}</Text></Box>
     <Box>
-      <Box flexDirection="column" width="70%" borderStyle="round" borderColor="gray" paddingX={1} minHeight={22}>
-        <Text bold color="yellow">MY RECIPES</Text>
-        {days.length ? days.map(day => <Box key={day} flexDirection="column" marginTop={1}>
-          <Text dimColor>{day}</Text>
-          {view.recipes.filter(r => r.mine && r.day === day).slice(0, 5).map(recipe => <Text key={recipe.id} wrap="truncate-end">
-            <Text color={tint(recipe.state)}>{short(recipe.id)} {states[recipe.state] ?? recipe.state}</Text>  {recipe.title}
-          </Text>)}
-        </Box>) : <Text dimColor>No recipes yet. Type a task below.</Text>}
-        <Box marginTop={1} flexDirection="column"><Text bold color="cyan">THE PASS · available / incoming</Text>
-          {view.available.length ? view.available.slice(0, 4).map(task => <Text key={task.id} wrap="truncate-end">{short(task.id)} <Text color="cyan">{task.state}</Text> {task.title}</Text>) : <Text dimColor>Nothing waiting for a cook.</Text>}
-        </Box>
-        <Box marginTop={1} borderTop flexDirection="column" borderStyle="single" borderColor="gray" paddingTop={1}>
-          <Text bold>{active ? `${short(active.id)} · ${active.title}` : 'READY TO COOK'}</Text>
-          <Text color={active ? tint(active.state) : 'gray'}>{active ? states[active.state] : 'Your prompts and source stay between you and the accepting cook.'}</Text>
-          {active && <Text wrap="wrap">{terminalText(active.text || active.note || 'Waiting for local acceptance.').split('\n').slice(-6).join('\n').slice(-850)}</Text>}
-        </Box>
+      <Box flexDirection="column" width="73%">
+        {nav.screen === 'settings' ? <Settings view={view} nav={nav} /> : nav.screen === 'invite' ? <Invite view={view} nav={nav} /> : nav.screen === 'help' ? <Help /> : <>
+          <RecipeTable view={view} panel="outgoing" nav={nav} /><RecipeTable view={view} panel="incoming" nav={nav} />
+          <Box flexDirection="column" borderStyle="round" borderColor="gray" paddingX={1} minHeight={9}>
+            <Text bold>{active ? `${active.title} · ${active.id.slice(0, 8)}` : 'TASK DETAILS'}</Text>
+            <Text color={active ? tint(active.state) : 'gray'}>{active ? `${active.direction === 'outgoing' ? `Sent to ${active.counterparty}` : `From ${active.counterparty}`} · ${active.kind} · ${states[active.state]}` : 'Select a task with ↑↓. Press n to write a new one.'}</Text>
+            {active && <Text>{terminalText(active.text || active.note || (active.state === 'offered' && active.direction === 'incoming' ? 'Press a to accept or d to decline. The prompt and source arrive after acceptance.' : active.state === 'cooking' ? 'Task accepted. Waiting for Codex output…' : 'Waiting for the accepting cook.')).split('\n').filter(Boolean).slice(-5).join('\n').slice(-750)}</Text>}
+          </Box>
+        </>}
       </Box>
-      <Box flexDirection="column" width="30%" borderStyle="round" borderColor="gray" paddingX={1} minHeight={22}>
-        <Text bold color="yellow">COOKS</Text>
-        {view.cooks.slice(0, 8).map(cook => <Box key={cook.key} flexDirection="column" marginTop={1}>
-          <Text wrap="truncate-end"><Text color={cook.status === 'offline' ? 'gray' : 'green'}>●</Text> {cook.name} <Text dimColor>{short(cook.key)}</Text></Text>
-          <Text dimColor>{cook.status} · {cook.allowance}</Text>
+      <Box flexDirection="column" width="27%" borderStyle="round" borderColor={nav.panel === 'cooks' && nav.screen === 'dashboard' ? 'cyan' : 'gray'} paddingX={1} minHeight={25}>
+        <Text bold color="yellow">COOKS · {view.cooks.filter(c => !c.pending).length}</Text>
+        {cookPage.rows.map((cook, i) => <Box key={cook.key} flexDirection="column" marginTop={1}>
+          <Text bold={nav.panel === 'cooks' && nav.rows.cooks === i + cookPage.offset} wrap="truncate-end"><Text color={cook.pending ? 'yellow' : cook.status === 'offline' ? 'gray' : 'green'}>{nav.panel === 'cooks' && nav.rows.cooks === i + cookPage.offset ? '›' : '●'}</Text> {cook.name} <Text dimColor>{cook.key.slice(0, 6)}</Text></Text>
+          <Text dimColor wrap="truncate-end">{cook.status} · {cook.allowance}</Text>
         </Box>)}
-        {view.admissions.length > 0 && <Box marginTop={1} flexDirection="column"><Text bold color="cyan">AT THE DOOR</Text>{view.admissions.slice(0, 3).map(cook => <Text key={cook.key}>{short(cook.key)} {cook.name}</Text>)}</Box>}
-        {view.proposals.length > 0 && <Box marginTop={1} flexDirection="column"><Text bold color="cyan">VOTES</Text>{view.proposals.slice(0, 3).map(p => <Text key={p.id}>{short(p.id)} {p.summary} · {p.votes} votes</Text>)}</Box>}
-        <Box flexDirection="column" marginTop={1}><Text color="yellow">{'   ▄▀▀▀▀▄\n  ▐ ▀  ▀ ▌\n   ▀▄▄▄▄▀\n   ▟████▙'}</Text><Text dimColor>Too many cooks? Finally.</Text></Box>
+        {view.proposals.map(proposal => <Text key={proposal.id} color="yellow">Vote {proposal.id.slice(0, 6)} · {proposal.summary} · {proposal.votes}</Text>)}
+        <Box flexDirection="column" alignItems="center" marginTop={1}><PixelSprite pixels={CHEF_PIXELS} /><Text dimColor>Let’s get cooking.</Text></Box>
       </Box>
     </Box>
-    {view.permission ? <Box flexDirection="column" borderStyle="round" borderColor="red" paddingX={1}><Text bold color="red">LOCAL TOOL PERMISSION · /allow once or /deny</Text><Text>{view.permission}</Text></Box> : null}
-    <Text color="cyan">{view.notice || '/help · /accept ID · /offer ID COOK · /show ID · /handoff ID · /auto on'}</Text>
-    <Text dimColor>{view.repository ? `Code recipe · ${view.repository}` : 'Question recipe · /repo PATH to send committed code; /question to switch back'}</Text>
-    <Box borderStyle="round" borderColor="yellow" paddingX={1}><Text color="yellow">chef ❯ </Text>{interactive ? <TextInput value={input} onChange={onInput} onSubmit={onSubmit} placeholder="What are we cooking?" /> : <Text>{input || 'What are we cooking?'}</Text>}</Box>
+    {view.permission && <Box flexDirection="column" borderStyle="round" borderColor="red" paddingX={1}><Text bold color="red">LOCAL TOOL PERMISSION · /allow once or /deny</Text><Text>{view.permission}</Text></Box>}
+    <Text color="cyan" wrap="truncate-end">{actions}</Text>
+    <Text dimColor wrap="truncate-end">{view.notice || ' '}</Text>
+    <Text dimColor>↑↓ select · Tab panels · n new task · Esc back   {view.repository ? `Code: ${view.repository}` : 'Text question'}{view.destinationName ? ` → ${view.destinationName}` : ''}</Text>
+    <Box borderStyle="round" borderColor={nav.composing ? 'yellow' : 'gray'} paddingX={1}><Text color="yellow">chef ❯ </Text>{interactive ? <TextInput value={input} focus={nav.composing} onChange={onInput} onSubmit={onSubmit} placeholder="Press n to write a task, / for a command" /> : <Text>{input || 'Press n to write a task, / for a command'}</Text>}</Box>
   </Box>;
 }
 
@@ -70,10 +120,11 @@ export class PermissionGate extends EventEmitter {
   private decide: ((value: string | null) => void) | null = null;
   async ask(request: RequestPermissionRequest): Promise<string | null> {
     if (this.current) return null;
-    this.current = request; this.emit('change');
+    this.current = request;
     return new Promise(resolve => {
       const timer = setTimeout(() => this.resolve(false), 60_000);
       this.decide = value => { clearTimeout(timer); this.current = null; this.decide = null; this.emit('change'); resolve(value); };
+      this.emit('change');
     });
   }
   resolve(allow: boolean): void {
@@ -81,42 +132,48 @@ export class PermissionGate extends EventEmitter {
     this.decide?.(option?.optionId ?? null);
   }
 }
-
-export function sessionView(session: KitchenSession, notice = '', repository: string | null = null, selected: string | null = null, gate?: PermissionGate): DashboardView {
-  const engine = session.engine, own = session.store.identity.key, allowance = remainingPercent(engine.allowance);
-  return {
-    kitchen: session.membership.state.name, locked: session.membership.state.locked, self: session.settings.name, key: own,
-    harness: engine.harness.id, auto: engine.auto, quota: allowance == null ? 'allowance unknown' : `${allowance}% left · ${engine.discloseAllowance ? 'shared' : 'private'}`,
-    cooks: session.membership.state.members.map(cook => {
-      const peer = engine.cooks.get(cook.key), online = session.network.isConnected(cook.key) && peer && Date.now() - peer.received < 90_000;
-      return { ...cook, status: cook.key === own ? 'you' : !online ? 'offline' : peer.presence.busy ? 'cooking' : peer.presence.auto ? 'auto · ready' : 'manual · ready',
-        allowance: cook.key === own ? (allowance == null ? 'unknown' : `${allowance}% left`) : online && peer.presence.remainingPercent != null ? `${peer.presence.remainingPercent}% left` : 'not shared' };
-    }),
-    recipes: [...engine.tasks.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map(task => ({ id: task.id, title: task.title, state: task.state,
-      day: task.createdAt.slice(0, 10), mine: task.requester === own || task.worker === own, text: task.text, note: task.note })),
-    available: [...engine.statuses.values()].filter(t => t.state === 'queued').map(t => ({ id: t.taskId, title: t.title ?? 'Private recipe', state: 'claimable' })).concat(
-      [...engine.tasks.values()].filter(t => t.worker === own && t.state === 'offered').map(t => ({ id: t.id, title: t.title, state: 'accept / decline' }))),
-    admissions: [...session.joining].map(([key, name]) => ({ key, name })),
-    proposals: [...session.proposals].map(([id, p]) => ({ id, summary: p.proposal.body.action.type, votes: p.votes.length })),
-    notice, repository, selected, permission: gate?.current ? terminalText(JSON.stringify(gate.current.toolCall, null, 2)).slice(0, 1800) : null,
-  };
-}
-export function LiveDashboard({ session, gate, onCommand }: { session: KitchenSession; gate: PermissionGate; onCommand(command: string): Promise<{ notice?: string; repository?: string | null; selected?: string | null }> }): React.JSX.Element {
-  const [, refresh] = useState(0), [input, setInput] = useState(''), [notice, setNotice] = useState(''), [repository, setRepository] = useState<string | null>(null), [selected, setSelected] = useState<string | null>(null);
+export function LiveDashboard({ session, gate, onCommand }: { session: KitchenSession; gate: PermissionGate; onCommand(command: string): Promise<CommandResult> }): React.JSX.Element {
+  const [, refresh] = useState(0), [nav, setNav] = useState(initialNavigation), [notice, setNotice] = useState(''), [repository, setRepository] = useState<string | null>(null), [selected, setSelected] = useState<string | null>(null), [titleShared, setTitleShared] = useState(false), [destinationName, setDestinationName] = useState<string | null>(null);
   useEffect(() => {
     const change = (): void => refresh(n => n + 1), message = (text: string): void => setNotice(terminalText(text));
     session.on('change', change); session.on('notice', message); gate.on('change', change);
     const timer = setInterval(change, 1000);
     return () => { clearInterval(timer); session.off('change', change); session.off('notice', message); gate.off('change', change); };
   }, [session, gate]);
-  const submit = (command: string): void => {
-    setInput(''); setNotice('Working…');
+  const view = sessionView(session, notice, repository, selected, titleShared);
+  view.destinationName = destinationName;
+  if (nav.screen === 'invite' && nav.revealInvite) view.inviteCode = encodeInvite(session.membership.invite);
+  if (gate.current) {
+    const raw = terminalText(JSON.stringify(gate.current.toolCall, null, 2));
+    view.permission = raw.length > 1800 ? `${raw.slice(0, 1800)}\n[Details truncated; /deny if you cannot review this action.]` : raw;
+  }
+  const submit = (command: string, keepComposer = false): void => {
+    setNav(current => ({ ...current, composing: keepComposer, input: '' })); setNotice('Working…');
     void onCommand(command).then(result => {
       setNotice(terminalText(result.notice ?? 'Ready.'));
       if ('repository' in result) setRepository(result.repository ?? null);
-      if ('selected' in result) setSelected(result.selected ?? null);
+      if ('titleShared' in result) setTitleShared(result.titleShared ?? false);
+      if ('destinationName' in result) setDestinationName(result.destinationName ?? null);
+      if ('selected' in result) {
+        setSelected(result.selected ?? null);
+        const task = session.engine.tasks.get(result.selected ?? '');
+        if (task) {
+          const panel = task.requester === session.store.identity.key ? 'outgoing' : 'incoming';
+          const siblings = sessionView(session).recipes.filter(row => row.direction === panel);
+          setNav(current => ({ ...current, screen: 'dashboard', panel, rows: { ...current.rows, [panel]: Math.max(0, siblings.findIndex(row => row.id === task.id)) } }));
+        }
+      }
+      if (result.screen) setNav(current => ({ ...current, screen: result.screen!, revealInvite: false }));
     }).catch(error => setNotice(terminalText((error as Error).message)));
   };
-  useInput((input, key) => { if (key.ctrl && input === 'c') submit('/quit'); });
-  return <Dashboard view={sessionView(session, notice, repository, selected, gate)} input={input} onInput={setInput} onSubmit={submit} columns={Math.max(70, Math.min(124, process.stdout.columns || 108))} interactive />;
+  useInput((input, key) => {
+    // TextInput owns normal keystrokes while composing; do not overwrite its update with stale state.
+    if (nav.composing && !key.escape && !(key.ctrl && input === 'c')) return;
+    const name = key.upArrow ? 'up' : key.downArrow ? 'down' : key.leftArrow ? 'left' : key.rightArrow ? 'right' : key.tab ? 'tab' : key.escape ? 'escape' : key.return ? 'enter' : input;
+    const result = navigate(nav, { name, ctrl: key.ctrl, shift: key.shift }, view);
+    setNav(result.navigation); if (result.selected) setSelected(result.selected);
+    if (result.command) submit(result.command, result.navigation.composing);
+    if (result.copyInvite) void copyText(encodeInvite(session.membership.invite)).then(() => setNotice('Private invite copied.')).catch(error => setNotice(error.message));
+  });
+  return <Dashboard view={view} navigation={nav} input={nav.input} onInput={input => setNav(current => ({ ...current, input }))} onSubmit={submit} columns={Math.max(76, Math.min(132, process.stdout.columns || 112))} interactive />;
 }
