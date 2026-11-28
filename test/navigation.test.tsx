@@ -15,7 +15,10 @@ import { KitchenStore } from '../src/store.js';
 import { createInvite } from '../src/membership.js';
 import { unknownAllowance } from '../src/harness.js';
 import { commandHandler } from '../src/commands.js';
-const tick = async (): Promise<void> => { await new Promise(resolve => setTimeout(resolve, 35)); };
+async function until(check: () => boolean, diagnostic: () => unknown): Promise<void> {
+  const deadline = Date.now() + 2500;
+  while (!check()) { if (Date.now() > deadline) assert.fail(`UI condition timed out: ${diagnostic()}`); await new Promise(resolve => setTimeout(resolve, 10)); }
+}
 
 test('arrows select role-valid task actions and composer letters cannot invoke them', () => {
   const view = demoView(), nav = initialNavigation();
@@ -67,10 +70,14 @@ test('real Ink input can navigate, type shortcut letters and submit the intact p
   const commands: string[] = [];
   const app = render(<LiveDashboard session={fake} gate={new PermissionGate()} onCommand={async value => { commands.push(value); return {}; }} />);
   try {
-    await tick(); app.stdin.write('s'); await tick(); assert.ok(app.lastFrame()!.includes('SETTINGS'));
-    app.stdin.write('\x1b'); await tick(); app.stdin.write('n'); await tick();
-    for (const letter of 'sausage') { app.stdin.write(letter); await tick(); }
+    const frame = (): string => app.lastFrame() ?? '';
+    await until(() => frame().includes('CODING KITCHEN'), frame);
+    app.stdin.write('s'); await until(() => frame().includes('SETTINGS'), frame);
+    app.stdin.write('\x1b'); await until(() => frame().includes('OUTGOING'), frame);
+    app.stdin.write('n'); await until(() => frame().includes('COMPOSER'), frame);
+    let typed = '';
+    for (const letter of 'sausage') { app.stdin.write(letter); typed += letter; await until(() => frame().includes(`chef ❯ ${typed}`), frame); }
     assert.ok(app.lastFrame()!.includes('sausage')); assert.equal(commands.length, 0);
-    app.stdin.write('\r'); await tick(); assert.deepEqual(commands, ['sausage']);
+    app.stdin.write('\r'); await until(() => commands.length === 1, () => JSON.stringify(commands)); assert.deepEqual(commands, ['sausage']);
   } finally { app.unmount(); app.cleanup(); }
 });

@@ -110,7 +110,7 @@ export function Dashboard({ view, navigation = initialNavigation(), input = '', 
     {view.permission && <Box flexDirection="column" borderStyle="round" borderColor="red" paddingX={1}><Text bold color="red">LOCAL TOOL PERMISSION · /allow once or /deny</Text><Text>{view.permission}</Text></Box>}
     <Text color="cyan" wrap="truncate-end">{actions}</Text>
     <Text dimColor wrap="truncate-end">{view.notice || ' '}</Text>
-    <Text dimColor>↑↓ select · Tab panels · n new task · Esc back   {view.repository ? `Code: ${view.repository}` : 'Text question'}{view.destinationName ? ` → ${view.destinationName}` : ''}</Text>
+    <Text dimColor>{nav.composing ? 'COMPOSER · Enter sends · Esc returns to navigation' : '↑↓ select · Tab panels · n new task · Esc back'}   {view.repository ? `Code: ${view.repository}` : 'Text question'}{view.destinationName ? ` → ${view.destinationName}` : ''}</Text>
     <Box borderStyle="round" borderColor={nav.composing ? 'yellow' : 'gray'} paddingX={1}><Text color="yellow">chef ❯ </Text>{interactive ? <TextInput value={input} focus={nav.composing} onChange={onInput} onSubmit={onSubmit} placeholder="Press n to write a task, / for a command" /> : <Text>{input || 'Press n to write a task, / for a command'}</Text>}</Box>
   </Box>;
 }
