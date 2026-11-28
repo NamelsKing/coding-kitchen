@@ -1,14 +1,17 @@
 import { taskRows, type DashboardView, type Panel, type Screen } from './view.js';
+import { reconcileNavigation, rowWindow } from './viewport.js';
 export interface Navigation {
   screen: Screen; panel: Panel; rows: Record<Panel, number>; setting: number;
   composing: boolean; input: string; revealInvite: boolean;
   cursor: number;
+  anchors?: Partial<Record<Panel, string>>; detailScroll?: number;
+  offsets?: Partial<Record<Panel, number>>;
 }
 export const initialNavigation = (): Navigation => ({ screen: 'dashboard', panel: 'outgoing', rows: { outgoing: 0, incoming: 0, cooks: 0 }, setting: 0, composing: false, input: '', cursor: 0, revealInvite: false });
 export interface Key { name?: string; ctrl?: boolean; shift?: boolean }
 export interface NavigationResult { navigation: Navigation; command?: string; selected?: string; copyInvite?: boolean; notice?: string }
-export function navigate(previous: Navigation, key: Key, view: DashboardView): NavigationResult {
-  const nav = structuredClone(previous), result: NavigationResult = { navigation: nav }, name = key.name ?? '';
+export function navigate(previous: Navigation, key: Key, view: DashboardView, options: { taskRows?: number; cookRows?: number; outputMaximum?: number } = {}): NavigationResult {
+  const nav = reconcileNavigation(previous, view, { taskRows: options.taskRows ?? 5, cookRows: options.cookRows ?? 6 }), result: NavigationResult = { navigation: nav }, name = key.name ?? '';
   if (key.ctrl && name === 'c') { result.command = '/quit'; return result; }
   if (nav.composing) { if (name === 'escape') { nav.composing = false; nav.input = ''; } return result; }
   if (name === 'escape') { nav.screen = 'dashboard'; nav.revealInvite = false; return result; }
@@ -35,20 +38,39 @@ export function navigate(previous: Navigation, key: Key, view: DashboardView): N
     return result;
   }
   if (nav.screen === 'help') return result;
+  if (key.ctrl && ['up', 'down', 'home', 'end'].includes(name)) {
+    const maximum = options.outputMaximum ?? Number.MAX_SAFE_INTEGER;
+    nav.detailScroll = name === 'home' ? maximum : name === 'end' ? 0 : Math.max(0, Math.min(maximum, (nav.detailScroll ?? 0) + (name === 'up' ? 3 : -3)));
+    return result;
+  }
   if (name === 'n') { nav.composing = true; nav.input = ''; nav.cursor = 0; return result; }
   const panels: Panel[] = ['outgoing', 'incoming', 'cooks'];
   if (['tab', 'left', 'right'].includes(name)) nav.panel = panels[(panels.indexOf(nav.panel) + (name === 'left' || key.shift ? 2 : 1)) % 3]!;
+  if (nav.panel !== previous.panel) nav.detailScroll = 0;
   const rows = nav.panel === 'cooks' ? view.cooks : taskRows(view, nav.panel);
-  if (name === 'up' || name === 'down') nav.rows[nav.panel] = rows.length ? (nav.rows[nav.panel] + (name === 'down' ? 1 : rows.length - 1)) % rows.length : 0;
+  const priorId = nav.anchors?.[nav.panel], page = nav.panel === 'cooks' ? options.cookRows ?? 6 : options.taskRows ?? 5;
+  if (['up', 'down', 'pageup', 'pagedown'].includes(name)) nav.rows[nav.panel] += (name === 'up' || name === 'pageup' ? -1 : 1) * (name.startsWith('page') ? page : 1);
+  if (name === 'home') nav.rows[nav.panel] = 0;
+  if (name === 'end') nav.rows[nav.panel] = rows.length - 1;
+  nav.rows[nav.panel] = Math.max(0, nav.rows[nav.panel]);
   nav.rows[nav.panel] = Math.min(nav.rows[nav.panel], Math.max(0, rows.length - 1));
+  let offset = nav.offsets?.[nav.panel] ?? 0;
+  if (name === 'pagedown') offset += page;
+  if (name === 'pageup') offset -= page;
+  if (name === 'home') offset = 0;
+  if (name === 'end') offset = Math.max(0, rows.length - page);
+  nav.offsets![nav.panel] = rowWindow<unknown>(rows, nav.rows[nav.panel], page, offset).offset;
   if (nav.panel === 'cooks') {
     const cook = view.cooks[nav.rows.cooks];
+    if (cook) nav.anchors!.cooks = cook.key;
     if (name === 'a' && cook?.pending) result.command = `/admit ${cook.key}`;
     if (name === 'enter' && cook && !cook.pending && cook.key !== view.key) { result.command = `/to ${cook.key}`; nav.composing = true; nav.input = ''; nav.cursor = 0; }
     if (name === 'l' && !view.locked) { nav.composing = true; nav.input = '/lock'; nav.cursor = 5; }
   } else {
     const task = taskRows(view, nav.panel)[nav.rows[nav.panel]];
     if (task) {
+      nav.anchors![nav.panel] = task.id;
+      if (priorId !== task.id) nav.detailScroll = 0;
       result.selected = task.id;
       if (name === 'a' && nav.panel === 'incoming' && task.state === 'offered') result.command = `/accept ${task.id}`;
       if (name === 'd' && nav.panel === 'incoming' && task.state === 'offered') result.command = `/decline ${task.id}`;

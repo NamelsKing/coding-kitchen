@@ -66,7 +66,7 @@ async function selectCook(cook: Cook, name: string): Promise<void> {
   let snapshot: Snapshot = await cook.call('snapshot');
   while (snapshot.navigation.panel !== 'cooks') snapshot = await cook.call('key', { key: { name: 'tab' } });
   const target = snapshot.view.cooks.findIndex(row => row.name === name); if (target < 0) throw new Error('Cook is not visible');
-  while (snapshot.navigation.rows.cooks !== target) snapshot = await cook.call('key', { key: { name: 'down' } });
+  while (snapshot.navigation.rows.cooks !== target) snapshot = await cook.call('key', { key: { name: snapshot.navigation.rows.cooks < target ? 'down' : 'up' } });
 }
 let success = false;
 try {

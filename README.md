@@ -65,6 +65,19 @@ Use **Tab / ← →** to choose a panel and **↑ ↓** to select a row. Press *
 write a task, **/** for a command, and **Esc** to return to navigation. Ordinary
 letters never invoke shortcuts while you are typing.
 
+Task tables show **3–10 rows each**, fitted to terminal height: 5 rows in a
+40-line terminal, 7 at 44 lines, and 10 from 50 lines. The Cooks window also fits
+the available height, up to ten cooks. Each window shows its visible range and
+total count. This is a viewport, not a task-count limit.
+
+Arrows move one row and scroll only at a visible edge. **Page Up/Down** moves a
+page; **Home/End** selects the first/last row. Selection stays on the same task
+when new tasks arrive or the terminal is resized. **Ctrl+↑/↓** scrolls the wrapped
+output of the selected task; **Ctrl+Home/End** goes to its beginning/end.
+The minimum terminal is **76 columns × 36 rows**. Smaller windows show a resize
+hint. Local recipe history currently holds up to **256 records** per instance;
+that storage limit is separate from the on-screen windows.
+
 On an incoming offer, **a** accepts and **d** declines; **c** claims available
 work. Select a cook and press **Enter** to address your next task to them.
 `/to COOK_PREFIX` does the same; `/to auto` restores automatic selection.
@@ -173,3 +186,5 @@ results under a private `.local/showcase-…` directory. All cooks use the exist
 local CLI account; no credentials are transferred. Invite secrets stay masked.
 
 MIT licensed.
+
+<img src="docs/chef.svg" width="102" alt="The Coding Kitchen pixel chef" />

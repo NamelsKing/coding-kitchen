@@ -24,7 +24,7 @@ async function command(text: string): Promise<unknown> {
   if ('selected' in result) {
     selected = result.selected ?? null;
     const row = view().recipes.find(row => row.id === selected);
-    if (row) { navigation.panel = row.direction; navigation.rows[row.direction] = view().recipes.filter(r => r.direction === row.direction).findIndex(r => r.id === selected); navigation.screen = 'dashboard'; }
+    if (row) { navigation.panel = row.direction; navigation.rows[row.direction] = view().recipes.filter(r => r.direction === row.direction).findIndex(r => r.id === selected); navigation.anchors = { ...navigation.anchors, [row.direction]: row.id }; navigation.screen = 'dashboard'; }
   }
   if (result.screen) navigation.screen = result.screen;
   return result;

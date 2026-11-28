@@ -6,7 +6,7 @@ export const colors: Record<string, string> = {
   P: '#efb58e', L: '#ffd8af', B: '#cb805f', R: '#eb735d', D: '#a84439', G: '#ddb367',
 };
 const hat = [
-  '.....WWW.WWW.....', '...WWWWWWWWWWW...', '..WWWWWWWWWWWWW..',
+  '.....WWWWWWW.....', '...WWWWWWWWWWW...', '..WWWWWWWWWWWWW..',
   '..WWWWWHWWWWWWW..', '...WWWWWWWWWWW...', '...WWWWWWWWWWW...',
   '...WWWWWWWWWWW...', '...WWWWWWWWWWW...', '...WWWWWWWWWWW...',
   '...WWWWWWWWWWW...', '...SHHHHHHHHHS...', '...SSSSSSSSSSS...',
@@ -14,6 +14,7 @@ const hat = [
 for (const [y, row] of ['KKKK', 'K...', 'K...', 'K...', 'KKKK'].entries())
   for (const [x, pixel] of [...row].entries()) if (pixel === 'K') hat[y + 4]![x + 6] = pixel;
 export const HAT_PIXELS = hat.map(row => row.join(''));
+export const COMPACT_HAT_PIXELS = ['..WWWWW..', 'WWWWWWWWW', 'WWWKKKWWW', 'WWWKWWWWW', 'WWWKKKWWW', '..SSSSS..'];
 export const CHEF_PIXELS = [
   ...HAT_PIXELS,
   '...KPLLLLLLPK....', '...KPLKLLKLPK....', '...KPLLLLLLPK....',
