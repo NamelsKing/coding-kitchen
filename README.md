@@ -45,27 +45,29 @@ git clone https://github.com/NamelsKing/coding-kitchen.git
 cd coding-kitchen
 npm ci
 npm run build
-node dist/cli.js --help
+npm link --offline --ignore-scripts
+coding-kitchen --help
 ```
 
 Create a kitchen, then start it:
 
 ```sh
-node dist/cli.js create "Small Team" --name Alex --harness codex
-node dist/cli.js runtime setup
-node dist/cli.js runtime login codex
-node dist/cli.js start
+coding-kitchen create "Small Team" --name Alex --harness codex
+coding-kitchen runtime setup
+coding-kitchen runtime login codex
+coding-kitchen start
 ```
 
 Share the printed **private invite** with your team. On another machine:
 
 ```sh
-node dist/cli.js join 'CK1.…' --name Sam --harness codex
-node dist/cli.js start
+coding-kitchen join 'CK1.…' --name Sam --harness codex
+coding-kitchen start
 ```
 
-Starting without a saved kitchen offers create/join interactively. `npm link`
-optionally makes the same commands available as `kitchen`. This package has not
+Starting without a saved kitchen offers create/join interactively. The local npm
+link installs `coding-kitchen` on PATH; `kitchen` remains a compatible alias.
+Keep the checkout in place while using the link. This package has not
 been published to npm; there is no `npx` install or automatic publishing workflow.
 
 Run `runtime login` yourself in an interactive terminal: sign-in stays in a

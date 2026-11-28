@@ -17,16 +17,16 @@ import { verifyRuntimeImage } from './runtime-check.js';
 
 const HELP = `Coding Kitchen — private P2P tasks for your team's own coding CLIs
 
-  kitchen create NAME --name COOK [--harness codex|claude|cursor|pi]
-  kitchen join INVITE --name COOK [--harness codex|claude|cursor|pi]
-  kitchen start                  Open the kitchen dashboard
-  kitchen status                 Read local kitchen/recipe status
-  kitchen invite                 Print your private team invite
-  kitchen runtime setup          Build and prove the local container boundary
-  kitchen runtime login codex     Separate native sign-in inside the container
-  kitchen runtime status         Report runtime and cloud adapter capability
-  kitchen runtime mode MODE      cloud-preferred (default), cloud-only, container
-  kitchen demo [--snapshot] [--served]   Mock dashboard; no network/model
+  coding-kitchen create NAME --name COOK [--harness codex|claude|cursor|pi]
+  coding-kitchen join INVITE --name COOK [--harness codex|claude|cursor|pi]
+  coding-kitchen start                  Open the kitchen dashboard
+  coding-kitchen status                 Read local kitchen/recipe status
+  coding-kitchen invite                 Print your private team invite
+  coding-kitchen runtime setup          Build and prove the local container boundary
+  coding-kitchen runtime login codex     Separate native sign-in inside the container
+  coding-kitchen runtime status         Report runtime and cloud adapter capability
+  coding-kitchen runtime mode MODE      cloud-preferred (default), cloud-only, container
+  coding-kitchen demo [--snapshot] [--served]   Mock dashboard; no network/model
 
   --state PATH   Separate identity/config directory (default: user data directory)
   --headless     Start without a TUI; permissions default to denied
@@ -60,11 +60,11 @@ async function main(): Promise<void> {
       if (target === 'setup') {
         console.log('Building the isolated image and running synthetic confinement probes; no provider sign-in or model task.');
         const image = await setupImage(); const proof = await verifyRuntimeImage(image.image, image.fingerprint);
-        await store.save('runtime.json', proof); console.log('Runtime verified. Run kitchen runtime login codex for a separate container login.'); return;
+        await store.save('runtime.json', proof); console.log('Runtime verified. Run coding-kitchen runtime login codex for a separate container login.'); return;
       }
       if (target === 'status') {
         try { const proof = await runtimeReady(await store.read('runtime.json')); console.log(JSON.stringify({ image: proof.image, verifiedAt: proof.verifiedAt, authenticated: proof.authenticated, mode: saved?.execution ?? 'cloud-preferred' }, null, 2)); }
-        catch { console.log('Container runtime is not ready. Run kitchen runtime setup.'); }
+        catch { console.log('Container runtime is not ready. Run coding-kitchen runtime setup.'); }
         console.log(CLOUD_LIMIT); return;
       }
       if (target === 'login') {
@@ -78,7 +78,7 @@ async function main(): Promise<void> {
         if (!saved || !['cloud-preferred', 'cloud-only', 'container'].includes(mode ?? '')) throw new Error('Create/join a kitchen and select cloud-preferred, cloud-only or container');
         saved.execution = mode as Settings['execution']; await store.saveSettings(saved); console.log(`Execution mode: ${mode}. ${mode === 'cloud-only' ? CLOUD_LIMIT : 'Only a verified, separately authenticated container can execute locally.'}`); return;
       }
-      throw new Error('Use kitchen runtime setup|status|login codex|mode MODE');
+      throw new Error('Use coding-kitchen runtime setup|status|login codex|mode MODE');
     }
     if (!saved && command === 'start') {
       if (!process.stdin.isTTY) { console.log(HELP); return; }
@@ -102,9 +102,9 @@ async function main(): Promise<void> {
       await store.saveSettings(saved);
       console.log(`${command === 'create' ? 'Created' : 'Joined; waiting for admission to'} ${invite.genesis.body.name}.\nCook key: ${store.identity.key}`);
       if (command === 'create') console.log(`Private invite (treat as a team secret):\n${encodeInvite(invite)}`);
-      console.log('Run kitchen start on each cook. The creator admits new keys in the dashboard.'); return;
+      console.log('Run coding-kitchen start on each cook. The creator admits new keys in the dashboard.'); return;
     }
-    if (!saved) throw new Error('No kitchen yet. Run kitchen create or kitchen join.');
+    if (!saved) throw new Error('No kitchen yet. Run coding-kitchen create or coding-kitchen join.');
     if (command === 'invite') { console.log(encodeInvite(saved.invite)); return; }
     if (command === 'status') {
       const recipes = await store.read('recipes.json');

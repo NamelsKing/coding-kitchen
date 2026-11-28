@@ -131,12 +131,13 @@ export class KitchenSession extends EventEmitter {
 
 export async function configuredHarness(id: Settings['harness'], store?: KitchenStore, mode: Settings['execution'] = 'cloud-preferred'): Promise<Harness> {
   try {
+    if (typeof mode !== 'string' || !['cloud-preferred', 'cloud-only', 'container'].includes(mode)) throw new Error('Unsupported execution mode; execution disabled');
     if (mode === 'cloud-only') throw new Error(CLOUD_LIMIT);
     if (!store) throw new Error('Execution disabled: configure and verify the isolated runtime first');
     const profile = RuntimeProfile.safeParse(id);
     if (!profile.success) throw new Error(`${id} remains blocked pending a verified container adapter`);
     const state = await runtimeReady(await store.read('runtime.json'));
-    if (!state.authenticated[profile.data]) throw new Error(`Run kitchen runtime login ${id} in your terminal for its separate container account`);
+    if (!state.authenticated[profile.data]) throw new Error(`Run coding-kitchen runtime login ${id} in your terminal for its separate container account`);
     // Claude's bridge reads project settings before native startup. Keep it blocked
     // until that additional path has a verified strict-source configuration.
     if (id === 'claude') throw new Error('Claude container adapter remains blocked pending bridge customization isolation tests');

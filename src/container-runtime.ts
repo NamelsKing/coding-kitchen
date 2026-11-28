@@ -24,7 +24,7 @@ export const CLOUD_LIMIT = 'Cloud-only blocked: documented provider CLIs lack th
 export async function runtimeFingerprint(): Promise<string> {
   const hash = createHash('sha256');
   for (const name of ['Dockerfile', '.dockerignore', 'package.json', 'package-lock.json', 'controller.mjs', 'proxy.mjs', 'scope.txt', 'claude-restricted', 'codex-contained.mjs', 'native-probe.mjs']) hash.update(await readFile(new URL(name, new URL('../runtime/', import.meta.url))));
-  for (const name of ['container-runtime', 'runtime-check', 'runtime-files', 'harness', 'task-context']) hash.update(await readFile(new URL(`./${name}.js`, import.meta.url)).catch(() => readFile(new URL(`./${name}.ts`, import.meta.url))));
+  for (const name of ['container-runtime', 'runtime-check', 'runtime-files', 'harness', 'task-context', 'session']) hash.update(await readFile(new URL(`./${name}.js`, import.meta.url)).catch(() => readFile(new URL(`./${name}.ts`, import.meta.url))));
   return hash.digest('hex');
 }
 const label = 'io.coding-kitchen.runtime=1';
@@ -52,7 +52,7 @@ export async function runtimeEngine(): Promise<{ engine: string; platform: strin
 }
 export async function runtimeReady(state: unknown): Promise<RuntimeState> {
   const value = RuntimeState.parse(state), current = await runtimeEngine();
-  if (current.engine !== value.engine || current.platform !== value.platform || current.daemon!==value.daemon || value.fingerprint !== await runtimeFingerprint()) throw new Error('Runtime changed; rerun kitchen runtime setup');
+  if (current.engine !== value.engine || current.platform !== value.platform || current.daemon!==value.daemon || value.fingerprint !== await runtimeFingerprint()) throw new Error('Runtime changed; rerun coding-kitchen runtime setup');
   const image = (await docker(['image', 'inspect', value.image, '--format', '{{.Id}}'])).trim();
   if (image !== value.image) throw new Error('Runtime image is unavailable');
   return value;

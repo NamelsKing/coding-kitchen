@@ -4,6 +4,7 @@
   "description": "A private peer-to-peer task kitchen for small development teams.",
   "type": "module",
   "bin": {
+    "coding-kitchen": "dist/cli.js",
     "kitchen": "dist/cli.js"
   },
   "main": "dist/index.js",

@@ -12,13 +12,13 @@ application dependencies, not a container engine. On macOS, an existing engine
 such as Docker Desktop or OrbStack can be used. The current confinement evidence
 is from macOS/Apple Silicon; Linux/Windows behavior is not claimed as tested.
 
-After `npm ci` and `npm run build`:
+After `npm ci`, `npm run build` and `npm link --offline --ignore-scripts`:
 
 ```sh
-node dist/cli.js runtime setup
-node dist/cli.js runtime login codex
-node dist/cli.js runtime status
-node dist/cli.js start
+coding-kitchen runtime setup
+coding-kitchen runtime login codex
+coding-kitchen runtime status
+coding-kitchen start
 ```
 
 Setup builds only `runtime/`, with a digest-pinned base image and locked CLI/bridge
@@ -99,6 +99,19 @@ cancellation. There is no private website API or host-controller fallback.
 Written project/system rules are an extra layer, never the OS boundary. The app
 frames remote prompts, source instructions and portable handoffs as untrusted
 data. They cannot change cook policy, runtime configuration or persistent grants.
+
+Cloud-only guard tests verify denial before runtime-state access or local command
+invocation, including provider switches, malformed untyped modes, automatic/manual
+pickup and forged task input. They are not penetration tests of a provider's cloud
+deployment: no cloud task is submitted. Unknown modes fail closed rather than
+selecting a local fallback.
+
+Additional local attack probes attempt UID/GID escalation, supervisor/protected
+volume reads, host-file/environment access, native project hooks/MCP/notify
+overrides, excessive processes and workspace growth beyond the tmpfs quota. They
+use synthetic canaries and disposable runtime resources, never real credentials.
+This tests concrete OS and startup boundaries without a model. Authenticated
+provider tool behavior and LLM prompt-injection resilience need separate live tests.
 
 ## Verification
 
