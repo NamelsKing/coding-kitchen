@@ -15,7 +15,8 @@ export const SharedStatusSchema = z.object({
 }).strict();
 export type SharedStatus = z.infer<typeof SharedStatusSchema>;
 export const PresenceSchema = z.object({
-  type: z.literal('presence'), auto: z.boolean(), busy: z.boolean(),
+  type: z.literal('presence'), auto: z.boolean(), busy: z.boolean(), accepting: z.boolean().optional(),
+  dailyMinutesRemaining: z.number().nonnegative().max(1440).nullable().optional(),
   harnesses: z.array(z.enum(['codex', 'claude', 'cursor', 'pi', 'custom'])).max(8),
   remainingPercent: z.number().min(0).max(100).optional(),
   allowanceSource: z.enum(['snapshot', 'observed', 'manual', 'unknown']).optional(),
@@ -29,13 +30,13 @@ export const PublicControlSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('governance.suggest'), key: Key, name: z.string().min(1).max(48) }).strict(),
 ]);
 export type PublicControl = z.infer<typeof PublicControlSchema>;
-const Hello = z.object({ type: z.literal('hello'), version: z.literal(1), kitchenId: Key, proof: Key }).strict();
+const Hello = z.object({ type: z.literal('hello'), version: z.literal(2), kitchenId: Key, proof: Key }).strict();
 const MAX_HISTORY_BYTES = 4 * 1024 * 1024;
 const HistoryStart = z.object({ type: z.literal('membership.start'), size: z.number().int().min(2).max(MAX_HISTORY_BYTES), hash: Key }).strict();
 const HistoryChunk = z.object({ type: z.literal('membership.chunk'), index: z.number().int().nonnegative(), data: z.string().max(24_000).regex(/^[A-Za-z0-9+/]*={0,2}$/) }).strict();
 const HistoryEnd = z.object({ type: z.literal('membership.end') }).strict();
 const Join = z.object({ type: z.literal('join.request'), name: z.string().trim().min(1).max(48).regex(/^[^\x00-\x1f\x7f]+$/) }).strict();
-const PRIVATE_TYPES = new Set(['task.offer', 'task.claim', 'task.accept', 'task.decline', 'task.payload', 'task.stream', 'task.result', 'task.cancel', 'task.checkpoint.request', 'task.checkpoint', 'transfer.start', 'transfer.chunk', 'transfer.end']);
+const PRIVATE_TYPES = new Set(['task.offer', 'task.claim', 'task.accept', 'task.decline', 'task.payload', 'task.stream', 'task.result', 'task.cancel', 'task.checkpoint.request', 'task.checkpoint', 'task.ping', 'task.pong', 'task.delivery.offer', 'task.delivery.ready', 'task.delivery.ack', 'task.delivery.reject', 'transfer.start', 'transfer.chunk', 'transfer.end']);
 interface PeerConnection {
   key: PeerKey; channel: FrameChannel; hello: boolean; authorized: boolean; receivedJoin: boolean; sentJoin: boolean;
   incomingHistory?: { size: number; hash: string; chunks: Buffer[]; received: number; index: number };
@@ -64,7 +65,7 @@ export class KitchenNetwork extends EventEmitter {
   }
   private proof(socket: NoiseSocket, sender: Buffer): string {
     return createHmac('sha256', Buffer.from(this.membership.invite.discoverySecret, 'hex'))
-      .update('coding-kitchen/hello/v1\n').update(socket.handshakeHash).update(sender).digest('hex');
+      .update('coding-kitchen/hello/v2\n').update(socket.handshakeHash).update(sender).digest('hex');
   }
   private attach(socket: NoiseSocket): void {
     if (this.stopped || !Buffer.isBuffer(socket.remotePublicKey) || !Buffer.isBuffer(socket.handshakeHash)) { socket.destroy(); return; }
@@ -92,7 +93,7 @@ export class KitchenNetwork extends EventEmitter {
       if (this.connections.get(key) === peer) this.connections.delete(key);
       if (peer.hello) this.emit('disconnected', key);
     });
-    void channel.send({ type: 'hello', version: 1, kitchenId: this.membership.state.kitchenId, proof: this.proof(socket, this.identity.publicKey) }).catch(() => channel.close());
+    void channel.send({ type: 'hello', version: 2, kitchenId: this.membership.state.kitchenId, proof: this.proof(socket, this.identity.publicKey) }).catch(() => channel.close());
   }
   private async receive(peer: PeerConnection, socket: NoiseSocket, raw: unknown): Promise<void> {
     const message = raw as Record<string, unknown>;

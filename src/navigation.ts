@@ -7,6 +7,7 @@ export interface Navigation {
   cursor: number;
   anchors?: Partial<Record<Panel, string>>; detailScroll?: number;
   offsets?: Partial<Record<Panel, number>>;
+  detailTab?: 'response' | 'result';
 }
 export const initialNavigation = (): Navigation => ({ screen: 'dashboard', panel: 'outgoing', rows: { outgoing: 0, incoming: 0, cooks: 0 }, setting: 0, composing: false, input: '', cursor: 0, revealInvite: false });
 export interface Key { name?: string; ctrl?: boolean; shift?: boolean }
@@ -26,7 +27,7 @@ export function navigate(previous: Navigation, key: Key, view: DashboardView, op
     return result;
   }
   if (nav.screen === 'settings') {
-    if (name === 'up' || name === 'down') nav.setting = (nav.setting + (name === 'down' ? 1 : 5)) % 6;
+    if (name === 'up' || name === 'down') nav.setting = (nav.setting + (name === 'down' ? 1 : 7)) % 8;
     if (['enter', 'left', 'right', ' '].includes(name)) {
       if (nav.setting === 0) {
         const ids = ['codex', 'claude', 'cursor', 'pi']; result.command = `/harness ${ids[(ids.indexOf(view.harness) + (name === 'left' ? 3 : 1)) % ids.length]}`;
@@ -34,11 +35,14 @@ export function navigate(previous: Navigation, key: Key, view: DashboardView, op
       else if (nav.setting === 2) result.command = `/limits ${view.discloseAllowance ? 'off' : 'on'}`;
       else if (nav.setting === 3) result.command = `/share-title ${view.titleShared ? 'off' : 'on'}`;
       else if (nav.setting === 4) { nav.screen = 'dashboard'; nav.composing = true; nav.input = '/repo '; nav.cursor = 6; }
-      else result.command = '/refresh';
+      else if (nav.setting === 5) result.command = '/refresh';
+      else if (nav.setting === 6) { nav.screen = 'dashboard'; nav.composing = true; nav.input = '/hours '; nav.cursor = 7; }
+      else result.command = `/recovery ${view.autoReassign ? 'manual' : 'auto'}`;
     }
     return result;
   }
   if (nav.screen === 'help') return result;
+  if (name === 'v') { nav.detailTab = nav.detailTab === 'result' ? 'response' : 'result'; nav.detailScroll = 0; return result; }
   if (key.ctrl && ['up', 'down', 'home', 'end'].includes(name)) {
     const maximum = options.outputMaximum ?? Number.MAX_SAFE_INTEGER;
     nav.detailScroll = name === 'home' ? maximum : name === 'end' ? 0 : Math.max(0, Math.min(maximum, (nav.detailScroll ?? 0) + (name === 'up' ? 3 : -3)));
@@ -47,7 +51,7 @@ export function navigate(previous: Navigation, key: Key, view: DashboardView, op
   if (name === 'n') { nav.composing = true; nav.input = ''; nav.cursor = 0; return result; }
   const panels: Panel[] = ['outgoing', 'incoming', 'cooks'];
   if (['tab', 'left', 'right'].includes(name)) nav.panel = panels[(panels.indexOf(nav.panel) + (name === 'left' || key.shift ? 2 : 1)) % 3]!;
-  if (nav.panel !== previous.panel) nav.detailScroll = 0;
+  if (nav.panel !== previous.panel) { nav.detailScroll = 0; nav.detailTab = 'response'; }
   const rows = nav.panel === 'cooks' ? view.cooks : taskRows(view, nav.panel);
   const priorId = nav.anchors?.[nav.panel], page = nav.panel === 'cooks' ? options.cookRows ?? 6 : options.taskRows ?? 5;
   if (['up', 'down', 'pageup', 'pagedown'].includes(name)) nav.rows[nav.panel] += (name === 'up' || name === 'pageup' ? -1 : 1) * (name.startsWith('page') ? page : 1);
@@ -71,8 +75,9 @@ export function navigate(previous: Navigation, key: Key, view: DashboardView, op
     const task = taskRows(view, nav.panel)[nav.rows[nav.panel]];
     if (task) {
       nav.anchors![nav.panel] = task.id;
-      if (priorId !== task.id) nav.detailScroll = 0;
+      if (priorId !== task.id) { nav.detailScroll = 0; nav.detailTab = 'response'; }
       result.selected = task.id;
+      if (name === 'e' && nav.panel === 'outgoing' && task.state === 'done') { nav.composing = true; nav.input = `/export ${task.id} `; nav.cursor = nav.input.length; }
       if (name === 'a' && nav.panel === 'incoming' && task.state === 'offered') result.command = `/accept ${task.id}`;
       if (name === 'd' && nav.panel === 'incoming' && task.state === 'offered') result.command = `/decline ${task.id}`;
       if (name === 'c' && nav.panel === 'incoming' && task.state === 'available') result.command = `/claim ${task.id}`;

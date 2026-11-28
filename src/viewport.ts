@@ -36,8 +36,10 @@ export function reconcileNavigation(previous: Navigation, view: DashboardView, c
 export function activeRecipe(view: DashboardView, nav: Navigation): RecipeView | undefined {
   return (nav.panel === 'cooks' ? undefined : taskRows(view, nav.panel)[nav.rows[nav.panel]]) ?? view.recipes.find(row => row.id === view.selected);
 }
-export function recipeOutput(task: RecipeView | undefined, harness: string): string {
+export function recipeOutput(task: RecipeView | undefined, harness: string, tab: 'response' | 'result' = 'response'): string {
   if (!task) return 'Select a task with ↑↓. Press n to write a new one.';
+  if (tab === 'result') return task.resultInfo ?? 'No result artifact received yet. Use /export ID NEW_DIRECTORY to save a completed result.';
+  if (task.state === 'failed' && task.note) return `Task failed: ${task.note}${task.text ? `\n\n${task.text}` : ''}`;
   return task.text || task.note || (task.state === 'offered' && task.direction === 'incoming' ? 'Press a to accept or d to decline. The prompt and source arrive after acceptance.' : task.state === 'cooking' ? `Task accepted. Waiting for ${harness} output…` : 'Waiting for the accepting cook.');
 }
 export function outputWindow(text: string, columns: number, count: number, scroll = 0) {

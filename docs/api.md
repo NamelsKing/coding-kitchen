@@ -3,7 +3,7 @@
 Build first, then import from the local package. The public entrypoint exports
 `KitchenStore`, `KitchenSession`, `TaskEngine`, `Membership`, `AcpHarness`,
 allowance helpers and archive/workspace functions. Protocol and persisted state
-are version 1; this early API can change before a stable release.
+use wire protocol v2, settings v1 and code artifacts v1 (Files artifacts v2); this early API can change before a stable release.
 
 ```ts
 import {
@@ -34,8 +34,8 @@ console.log(recipe.id);
 // When finished with this process: await session.stop().
 ```
 
-`engine.submit(prompt, { repository, worker, title, shareTitle, timeoutMs })`
-creates a question or committed-source coding task. `offer`, `accept`, `decline`,
+`engine.submit(prompt, { repository, kind, worker, title, shareTitle, timeoutMs })`
+creates a question, committed-source Code task, or independent `kind: "files"` task. `offer`, `accept`, `decline`,
 `claim`, `cancel` and `handoff` mirror the dashboard. `tasks` holds private local
 recipes; `statuses` holds only public-within-kitchen metadata. Listen for `change`,
 `offered`, `finished`, `checkpoint` and `notice` events.
@@ -46,21 +46,17 @@ Only the creator may approve setup changes; locked changes require majority
 certificates. `session.joining` and `session.proposals` expose pending operations.
 The invite is a team secret; never log it to a public service.
 
-## A custom ACP bridge
+## Execution boundary
 
-```ts
-import { AcpHarness } from 'coding-kitchen';
-const harness = new AcpHarness('custom', {
-  command: '/absolute/path/to/your-acp-agent', args: [],
-});
-const result = await harness.run({
-  cwd: '/absolute/path/to/isolated/workspace', prompt: 'Explain this fixture',
-  timeoutMs: 60_000,
-  onEvent(event) { if (event.type === 'text') process.stdout.write(event.text); },
-  // Omit onPermission to deny. A local UI may return a selected allow_once ID.
-});
-console.log(result.completed, result.stopReason);
-```
+Production ACP execution fails closed without a trusted local `SandboxLauncher`.
+Default adapters have `executionReady === false` and reject work before spawning
+an agent. A full OS-isolation/authentication backend and cook-owned project policy
+remain required work; there is no public unsafe launch switch. Do not substitute
+a plain host `spawn` or a changed working directory for that boundary.
+
+The launcher is supplied by trusted local integration code, never through task
+messages, model output or peer settings. Unit tests inject a fake agent process;
+they do not establish sandbox confinement for a real provider.
 
 Any `Harness` implements `id`, `run(task)` and `allowance()`. The interface makes
 provider execution mockable without a provider login. Unknown allowance has an
@@ -79,3 +75,26 @@ through a shared HTTP endpoint.
 The terminal implementation separates outgoing and incoming tasks and omits the
 invite secret from ordinary view snapshots. Reveal/copy is an explicit local UI
 action. Keep actual task output private when capturing your own sessions.
+
+## Results, runtime and reconnects
+
+`exportTaskResult(task, newDirectory)` explicitly exports `response.txt` and, for
+Code/Files respectively, `changes.patch`/`files.tar`. The directory must not exist.
+`packFiles`, `readFilesArtifact`, `collectFiles` and `stageFiles` implement the
+independent-file flow with the same path/type/count/size boundaries as Code
+archives. Neither export path executes the patch or extracts into a project.
+
+`engine.setHours(number | null)` controls daily hours (`null` unlimited, 0–24).
+`engine.worktime.snapshot()` exposes saved-day usage, timezone, remaining runtime
+and availability; current work is never cancelled by exhaustion. Persist local
+preferences with `session.persist()` after changing them.
+
+`engine.setRecovery(boolean)` controls requester automatic reassignment, separate
+from `engine.setAuto(boolean)` for cook acceptance. `engine.checkHealth()` performs
+one bounded health/retry pass; the engine already schedules this every 30 seconds.
+
+Completed work is persisted before delivery. A digest binds task/attempt,
+response bytes, artifact bytes and completion metadata. Offer/ready/receipt
+messages allow idempotent retry and preserve final results when either process
+restarts. Interrupted execution itself is never automatically resumed. Private
+pings use nonces and consecutive misses; public presence is only a scheduling hint.

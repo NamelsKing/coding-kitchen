@@ -59,7 +59,7 @@ export async function createWorkspace(directory: string, snapshot: Buffer, taskI
   if (source.manifest.deleted.length || source.patch.length) throw new Error('Source snapshot cannot contain changes or deletions');
   await mkdir(directory, { recursive: false, mode: 0o700 });
   await writeFiles(directory, source);
-  await git(directory, ['init', '--quiet', '--initial-branch=recipe']);
+  await git(directory, ['init', '--quiet', '--initial-branch=recipe', `--object-format=${base.length === 64 ? 'sha256' : 'sha1'}`]);
   await git(directory, ['add', '--all']);
   await git(directory, ['-c', 'user.name=Coding Kitchen', '-c', 'user.email=kitchen@localhost', 'commit', '--quiet', '--no-gpg-sign', '-m', 'Source snapshot']);
   const baseline = (await git(directory, ['rev-parse', 'HEAD'])).toString().trim();
@@ -85,7 +85,9 @@ export async function collectChanges(workspace: TaskWorkspace, comment: string):
       files.push({ path: name, bytes: await readFile(join(directory, name)), executable: !!(info.mode & 0o111) });
     } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') deleted.push(name); else throw error; }
   }
-  const patch = await git(directory, ['diff', '--no-ext-diff', '--no-textconv', '--binary', baseline]);
+  // Intent-to-add makes untracked files appear in a normal, portable Git diff.
+  if (untracked.length) await git(directory, ['add', '--intent-to-add', '--', ...untracked]);
+  const patch = await git(directory, ['diff', '--no-ext-diff', '--no-textconv', '--binary', '--full-index', '--no-renames', baseline]);
   return packChanges({ taskId, baseCommit, comment: comment.slice(0, 32_768), patch, files, deleted });
 }
 

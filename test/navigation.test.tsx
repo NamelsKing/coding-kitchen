@@ -63,6 +63,21 @@ test('composer handles Unicode, paste and editing without turning text into comm
   const oversized = editComposer(state, 'x'.repeat(140_000), { name: 'paste' }); assert.ok(oversized.notice); assert.equal(oversized.navigation.input, 'ab');
   assert.equal(editComposer(pasted.navigation, '', { name: 'enter' }).command, 'abenter');
 });
+test('task detail tabs expose response/result and prepare explicit exports; budget and recovery settings stay local', () => {
+  const view = demoView(true), task = view.recipes[0]!;
+  task.resultInfo = 'Git diff · 1 changed file\ndiff --git a/recipe.ts b/recipe.ts'; task.delivery = 'Received';
+  let nav = initialNavigation();
+  const response = renderToString(<Dashboard view={view} navigation={nav} />, { columns: 112 });
+  assert.ok(response.includes('RESPONSE')); assert.ok(response.includes(task.text.split('\n')[0]!));
+  nav = navigate(nav, { name: 'v' }, view).navigation;
+  const result = renderToString(<Dashboard view={view} navigation={nav} />, { columns: 112 });
+  assert.ok(result.includes('RESULT')); assert.ok(result.includes('diff --git a/recipe.ts')); assert.ok(result.includes('Received'));
+  const exportKey = navigate(nav, { name: 'e' }, view); assert.equal(exportKey.command, undefined); assert.equal(exportKey.navigation.input, `/export ${task.id} `);
+  const settings = { ...initialNavigation(), screen: 'settings' as const, setting: 6 };
+  assert.equal(navigate(settings, { name: 'enter' }, view).navigation.input, '/hours ');
+  assert.equal(navigate({ ...settings, setting: 7 }, { name: 'enter' }, view).command, '/recovery auto');
+  assert.equal(view.auto, false);
+});
 test('settings commands persist real values, while invite commands never put a secret in a notice', async () => {
   const root = await mkdtemp(join(tmpdir(), 'kitchen-settings-')), store = new KitchenStore(root); await store.open();
   const settings = { version: 1 as const, name: 'Mia', harness: 'codex' as const, auto: false, discloseAllowance: false,

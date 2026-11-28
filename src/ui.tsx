@@ -39,11 +39,13 @@ function Settings({ view, nav }: { view: DashboardView; nav: Navigation }): Reac
     ['Share task titles', view.titleShared ? 'On' : 'Off', 'Off keeps new task titles private to their participants.'],
     ['Source repository', view.repository ?? 'None · text questions', 'Enter to choose a clean committed repository for your next code task.'],
     ['Refresh allowance', 'Read now', 'Uses the selected CLI’s supported reader; unavailable stays unknown.'],
+    ['Daily cook hours', view.hours ?? 'Unlimited', 'Enter /hours unlimited or /hours 4. Current tasks finish; new starts wait after exhaustion.'],
+    ['Requester recovery', view.autoReassign ? 'Automatic reassignment' : 'Manual reassignment', 'Only your outgoing tasks. This does not enable automatic acceptance on another cook.'],
   ];
   return <Box flexDirection="column" borderStyle="round" borderColor="cyan" paddingX={2} minHeight={24}>
     <Text bold color="cyan">SETTINGS · {view.self}</Text><Text dimColor>↑↓ choose · Enter toggle · Esc back</Text>
-    {rows.map(([label, value], i) => <Box key={label} marginTop={1}><Box width={25}><Text color={i === nav.setting ? 'cyan' : 'white'} bold={i === nav.setting}>{i === nav.setting ? '› ' : '  '}{label}</Text></Box><Box flexShrink={1}><Text wrap="truncate-end" color={i === nav.setting ? 'yellow' : 'white'}>{value}</Text></Box></Box>)}
-    <Box marginTop={1} flexDirection="column"><Text>{rows[nav.setting]?.[2]}</Text><Text dimColor>CLI, pickup and allowance save locally. Source/title choices apply to this session.</Text></Box>
+    {rows.map(([label, value], i) => <Box key={label} marginTop={i === 0 ? 1 : 0}><Box width={25}><Text color={i === nav.setting ? 'cyan' : 'white'} bold={i === nav.setting}>{i === nav.setting ? '› ' : '  '}{label}</Text></Box><Box flexShrink={1}><Text wrap="truncate-end" color={i === nav.setting ? 'yellow' : 'white'}>{value}</Text></Box></Box>)}
+    <Box marginTop={1} flexDirection="column"><Text>{rows[nav.setting]?.[2]}</Text><Text dimColor>CLI, pickup, hours and recovery save locally.</Text><Text dimColor>Source/title choices apply to this session.</Text></Box>
   </Box>;
 }
 function Invite({ view, nav }: { view: DashboardView; nav: Navigation }): React.JSX.Element {
@@ -59,7 +61,7 @@ function Invite({ view, nav }: { view: DashboardView; nav: Navigation }): React.
 function Help(): React.JSX.Element {
   return <Box flexDirection="column" borderStyle="round" borderColor="cyan" paddingX={1} minHeight={24}>
     <Text bold color="cyan">KITCHEN CONTROLS</Text><Text dimColor>Esc returns to tasks</Text>
-    <Text>{'\nTab / ← →    switch tasks / cooks\n↑ ↓          select; scroll at edge\nPgUp/PgDn    page · Home/End first/last\nCtrl+↑/↓     output · Ctrl+Home/End start/end\nn / /        new task / command · Esc back\ns / i / ?    Settings / Invite / Help\n\nIncoming: a accept · d decline · c claim\nOutgoing: o assign cook · h handoff\nCooks: a approve · l prepare /lock\n\n/show ID        select · /cancel ID cancel\n/apply ID yes   apply reviewed files\n/pr ID yes      commit, push and open PR\n/vote ID yes|no membership vote\n/question       text-only questions\n/quit           close this instance'}</Text>
+    <Text>{'\nTab / ← →    switch tasks / cooks\n↑ ↓          select · v Response/Result · e export\nPgUp/PgDn    page · Home/End first/last\nCtrl+↑/↓     output · Ctrl+Home/End start/end\nn / /        new task / command · Esc back\ns / i / ?    Settings / Invite / Help\n\nIncoming: a accept · d decline · c claim\nOutgoing: o assign cook · h handoff\nCooks: a approve · l prepare /lock\n\n/show ID        select · /cancel ID cancel\n/apply|/pr ID yes  reviewed code actions\n/hours N|unlimited · /recovery auto|manual\n/vote ID yes|no membership vote\n/files | /question  file or text tasks\n/quit           close this instance'}</Text>
   </Box>;
 }
 export function Dashboard({ view, navigation = initialNavigation(), input = '', columns = 112, rows: terminalRows = 44, interactive = false }: {
@@ -69,13 +71,13 @@ export function Dashboard({ view, navigation = initialNavigation(), input = '', 
   if (layout.tooSmall) return <Box flexDirection="column" padding={1}><Text bold color="yellow">CODING KITCHEN</Text><Text>Resize to at least 76 columns × 36 rows.</Text><Text dimColor>Current: {columns} × {terminalRows}. Ctrl+C closes this instance.</Text></Box>;
   const active = activeRecipe(view, nav), cookPage = rowWindow(view.cooks, nav.rows.cooks, layout.cookRows, nav.offsets?.cooks);
   const detailHeight = layout.bodyRows - tableHeight(taskRows(view, 'outgoing').length, layout.taskRows) - tableHeight(taskRows(view, 'incoming').length, layout.taskRows);
-  const output = outputWindow(recipeOutput(active, view.harness), Math.floor((columns - 2) * .73) - 4, detailHeight - 5, nav.detailScroll);
+  const output = outputWindow(recipeOutput(active, view.harness, nav.detailTab), Math.floor((columns - 2) * .73) - 4, detailHeight - 5, nav.detailScroll);
   const selectedTask = nav.panel === 'cooks' ? null : rows[nav.rows[nav.panel]];
   const chosenCook = view.cooks[nav.rows.cooks];
   const chars = Array.from(input), caret = Math.min(nav.cursor, chars.length), start = Math.max(0, caret - (columns - 18));
   const before = chars.slice(start, caret).join('').replaceAll('\n', '↵'), at = (chars[caret] ?? ' ').replaceAll('\n', '↵'), after = chars.slice(caret + 1, start + columns - 12).join('').replaceAll('\n', '↵');
   const cookActions = chosenCook?.pending ? 'a approve selected cook · i Invite' : chosenCook && chosenCook.key !== view.key ? `Enter send a task to ${chosenCook.name} · i Invite` : 'i Invite · l prepare kitchen lock';
-  const actions = nav.screen !== 'dashboard' ? 'Esc back · / commands' : nav.panel === 'cooks' ? cookActions : selectedTask?.state === 'offered' && nav.panel === 'incoming' ? 'a accept · d decline' : selectedTask?.state === 'available' ? 'c claim task' : selectedTask?.state === 'done' && nav.panel === 'outgoing' && selectedTask.kind === 'code' ? '/apply ID yes after review · /pr ID yes after local tests' : nav.panel === 'outgoing' ? 'o assign cook · h handoff · / for commands' : '/ for task commands';
+  const actions = nav.screen !== 'dashboard' ? 'Esc back · / commands' : nav.panel === 'cooks' ? cookActions : selectedTask?.state === 'offered' && nav.panel === 'incoming' ? 'a accept · d decline' : selectedTask?.state === 'available' ? 'c claim task' : selectedTask?.state === 'done' && nav.panel === 'outgoing' && selectedTask.kind === 'code' ? 'v Response/Result · e export · /apply ID yes · /pr ID yes' : selectedTask?.state === 'done' && nav.panel === 'outgoing' ? 'v Response/Result · e export result' : nav.panel === 'outgoing' ? 'o assign cook · h handoff · / for commands' : '/ for task commands';
   return <Box flexDirection="column" width={columns} paddingX={1}>
     <Box marginBottom={1} gap={2}>
       <PixelSprite pixels={CHEF_HEAD_PIXELS} />
@@ -91,11 +93,11 @@ export function Dashboard({ view, navigation = initialNavigation(), input = '', 
         {nav.screen === 'settings' ? <Settings view={view} nav={nav} /> : nav.screen === 'invite' ? <Invite view={view} nav={nav} /> : nav.screen === 'help' ? <Help /> : <>
           <RecipeTable view={view} panel="outgoing" nav={nav} capacity={layout.taskRows} /><RecipeTable view={view} panel="incoming" nav={nav} capacity={layout.taskRows} />
           <Box flexDirection="column" borderStyle="round" borderColor="gray" paddingX={1} height={detailHeight}>
-            <Text bold>{active ? `${active.title} · ${active.id.slice(0, 8)}` : 'TASK DETAILS'}</Text>
-            <Text color={active ? tint(active.state) : 'gray'}>{active ? `${active.direction === 'outgoing' ? `Sent to ${active.counterparty}` : `From ${active.counterparty}`} · ${active.kind} · ${states[active.state]}` : 'Select a task with ↑↓. Press n to write a new one.'}</Text>
+            <Text bold wrap="truncate-end">{nav.detailTab === 'result' ? 'RESULT' : 'RESPONSE'} · {active ? `${active.title} · ${active.id.slice(0, 8)}` : 'TASK DETAILS'}</Text>
+            <Text wrap="truncate-end" color={active ? tint(active.state) : 'gray'}>{active ? `${active.direction === 'outgoing' ? `Sent to ${active.counterparty}` : `From ${active.counterparty}`} · ${active.kind} · ${states[active.state]} · ${active.delivery ?? ''}` : 'Select a task with ↑↓. Press n to write a new one.'}</Text>
             <Text>{output.text}</Text>
             <Box flexGrow={1} />
-            <Text dimColor>Lines {output.range} · Ctrl+↑↓ scroll output</Text>
+            <Text dimColor>Lines {output.range} · v Response/Result · Ctrl+↑↓ scroll</Text>
           </Box>
         </>}
       </Box>
@@ -113,7 +115,7 @@ export function Dashboard({ view, navigation = initialNavigation(), input = '', 
     {view.permission && <Box flexDirection="column" borderStyle="round" borderColor="red" paddingX={1}><Text bold color="red">LOCAL TOOL PERMISSION · /allow once or /deny</Text><Text>{view.permission}</Text></Box>}
     <Text color="cyan" wrap="truncate-end">{actions}</Text>
     <Text dimColor wrap="truncate-end">{view.notice || ' '}</Text>
-    <Text dimColor wrap="truncate-end">{nav.composing ? 'COMPOSER · Enter sends · Ctrl+V paste · Esc back' : '↑↓ select · PgUp/PgDn page · Home/End · Tab panels · n new'}   {view.repository ? `Code: ${view.repository}` : 'Text question'}{view.destinationName ? ` → ${view.destinationName}` : ''}</Text>
+    <Text dimColor wrap="truncate-end">{nav.composing ? 'COMPOSER · Enter sends · Ctrl+V paste · Esc back' : '↑↓ select · PgUp/PgDn page · Home/End · Tab panels · n new'}   {view.repository ? `Code: ${view.repository}` : view.taskMode === 'files' ? 'Files task' : 'Text question'}{view.destinationName ? ` → ${view.destinationName}` : ''}</Text>
     <Box borderStyle="round" borderColor={nav.composing ? 'yellow' : 'gray'} paddingX={1}><Text color="yellow">chef ❯ </Text><Text wrap="truncate-end">{interactive && nav.composing ? <>{before}<Text inverse>{at}</Text>{after}</> : input || 'Press n to write a task, / for a command'}</Text></Box>
   </Box>;
 }
@@ -136,7 +138,7 @@ export class PermissionGate extends EventEmitter {
   }
 }
 export function LiveDashboard({ session, gate, onCommand, clipboardReader = readText }: { session: KitchenSession; gate: PermissionGate; onCommand(command: string): Promise<CommandResult>; clipboardReader?(): Promise<string> }): React.JSX.Element {
-  const [, refresh] = useState(0), [nav, setNav] = useState(initialNavigation), [notice, setNotice] = useState(''), [repository, setRepository] = useState<string | null>(null), [selected, setSelected] = useState<string | null>(null), [titleShared, setTitleShared] = useState(false), [destinationName, setDestinationName] = useState<string | null>(null);
+  const [, refresh] = useState(0), [nav, setNav] = useState(initialNavigation), [notice, setNotice] = useState(''), [repository, setRepository] = useState<string | null>(null), [selected, setSelected] = useState<string | null>(null), [titleShared, setTitleShared] = useState(false), [destinationName, setDestinationName] = useState<string | null>(null), [taskMode, setTaskMode] = useState('question');
   const [size, setSize] = useState(() => ({ columns: process.stdout.columns || 112, rows: process.stdout.rows || 44 }));
   useEffect(() => {
     const change = (): void => refresh(n => n + 1), message = (text: string): void => setNotice(terminalText(text));
@@ -146,7 +148,7 @@ export function LiveDashboard({ session, gate, onCommand, clipboardReader = read
     process.stdout.on('resize', resize);
     return () => { clearInterval(timer); session.off('change', change); session.off('notice', message); gate.off('change', change); process.stdout.off('resize', resize); };
   }, [session, gate]);
-  const view = sessionView(session, notice, repository, selected, titleShared);
+  const view = sessionView(session, notice, repository, selected, titleShared, taskMode);
   view.destinationName = destinationName;
   if (nav.screen === 'invite' && nav.revealInvite) view.inviteCode = encodeInvite(session.membership.invite);
   if (gate.current) {
@@ -167,6 +169,7 @@ export function LiveDashboard({ session, gate, onCommand, clipboardReader = read
     setNav(current => ({ ...current, composing: keepComposer, input: '' })); setNotice('Working…');
     void onCommand(command).then(result => {
       setNotice(terminalText(result.notice ?? 'Ready.'));
+      if (result.taskMode) setTaskMode(result.taskMode);
       if ('repository' in result) setRepository(result.repository ?? null);
       if ('titleShared' in result) setTitleShared(result.titleShared ?? false);
       if ('destinationName' in result) setDestinationName(result.destinationName ?? null);
@@ -176,7 +179,7 @@ export function LiveDashboard({ session, gate, onCommand, clipboardReader = read
         if (task) {
           const panel = task.requester === session.store.identity.key ? 'outgoing' : 'incoming';
           const siblings = sessionView(session).recipes.filter(row => row.direction === panel);
-          setNav(current => ({ ...current, screen: 'dashboard', panel, detailScroll: 0, anchors: { ...current.anchors, [panel]: task.id }, rows: { ...current.rows, [panel]: Math.max(0, siblings.findIndex(row => row.id === task.id)) } }));
+          setNav(current => ({ ...current, screen: 'dashboard', panel, detailScroll: 0, detailTab: 'response', anchors: { ...current.anchors, [panel]: task.id }, rows: { ...current.rows, [panel]: Math.max(0, siblings.findIndex(row => row.id === task.id)) } }));
         }
       }
       if (result.screen) setNav(current => ({ ...current, screen: result.screen!, revealInvite: false }));
@@ -204,7 +207,7 @@ export function LiveDashboard({ session, gate, onCommand, clipboardReader = read
     const currentView = viewRef.current, dimensions = sizeRef.current, layout = terminalLayout(dimensions.rows, dimensions.columns, currentView.proposals.length);
     if (layout.tooSmall && !(key.ctrl && input === 'c')) return;
     const detailRows = layout.bodyRows - tableHeight(taskRows(currentView, 'outgoing').length, layout.taskRows) - tableHeight(taskRows(currentView, 'incoming').length, layout.taskRows) - 5;
-    const maximum = key.ctrl && ['up', 'down', 'home', 'end'].includes(name) ? outputWindow(recipeOutput(activeRecipe(currentView, current), currentView.harness), Math.floor((dimensions.columns - 2) * .73) - 4, detailRows).maximum : 0;
+    const maximum = key.ctrl && ['up', 'down', 'home', 'end'].includes(name) ? outputWindow(recipeOutput(activeRecipe(currentView, current), currentView.harness, current.detailTab), Math.floor((dimensions.columns - 2) * .73) - 4, detailRows).maximum : 0;
     const result = current.composing ? editComposer(current, input, { name, ctrl: key.ctrl, shift: key.shift }) : navigate(current, { name, ctrl: key.ctrl, shift: key.shift }, currentView, { taskRows: layout.taskRows, cookRows: layout.cookRows, outputMaximum: maximum });
     navigationRef.current = result.navigation;
     setNav(result.navigation); if (result.selected) setSelected(result.selected);

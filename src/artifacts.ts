@@ -78,7 +78,7 @@ export async function packChanges(changes: PackedChanges): Promise<Buffer> {
   return result;
 }
 
-function validateNames(manifest: ArtifactManifest): void {
+export function validateNames(manifest: { files: readonly { path: string }[]; deleted: readonly string[] }): void {
   const paths = new Set<string>();
   for (const path of [...manifest.files.map(file => file.path), ...manifest.deleted]) {
     safeRelativePath(path);
@@ -97,9 +97,7 @@ function validateNames(manifest: ArtifactManifest): void {
   }
 }
 
-export async function readArtifact(
-  bytes: Buffer, expected: { taskId: string; baseCommit: string },
-): Promise<VerifiedArtifact> {
+export async function readArchiveEntries(bytes: Buffer): Promise<Map<string, Buffer>> {
   if (bytes.length > MAX_ARTIFACT_BYTES) throw new Error('Artifact exceeds size limit');
   const entries = new Map<string, Buffer>();
   const extractor = tar.extract();
@@ -130,6 +128,11 @@ export async function readArtifact(
     extractor.on('finish', resolve);
     extractor.end(bytes);
   });
+  return entries;
+}
+
+export async function readArtifact(bytes: Buffer, expected: { taskId: string; baseCommit: string }): Promise<VerifiedArtifact> {
+  const entries = await readArchiveEntries(bytes);
   const manifestBytes = entries.get('manifest.json');
   const patch = entries.get('changes.patch');
   if (!manifestBytes || !patch) throw new Error('Artifact manifest or patch is missing');

@@ -45,6 +45,23 @@ test('three real local peers admit cooks, return private code, and revoke the cr
     await assert.rejects(readFile(join(repo, 'answer.txt')));
     assert.ok(!JSON.stringify(observed).includes('PRIVATE_'));
     assert.ok(observed.every((event: any) => ['task.status', 'presence', 'governance.proposal', 'governance.vote'].includes(event.message.type)), 'Observer must receive no private transfer envelopes or encoded source');
+    b.engine.discloseAllowance = true; await b.engine.announce();
+    await until(() => c.engine.cooks.get(b.store.identity.key)?.presence.dailyMinutesRemaining === null);
+    await b.engine.setHours(4); await b.engine.setRecovery(true); await b.persist();
+    await until(() => (c.engine.cooks.get(b.store.identity.key)?.presence.dailyMinutesRemaining ?? 0) > 239);
+    b.engine.discloseAllowance = false; await b.engine.announce();
+    await until(() => c.engine.cooks.get(b.store.identity.key)?.presence.dailyMinutesRemaining === undefined);
+    assert.equal((await b.store.settings())!.dailyHours, 4); assert.equal((await b.store.settings())!.autoReassign, true);
+    const response = 'PRIVATE_FILES_RESPONSE_'.repeat(4000);
+    b.engine.harness = { id: 'custom', async allowance() { return unknownAllowance(); }, async run(work) {
+      await writeFile(join(work.cwd, 'image.bin'), Buffer.alloc(64_000, 7));
+      return { text: response, stopReason: 'end_turn', completed: true };
+    } };
+    const files = await a.engine.submit('PRIVATE_FILES_PROMPT', { kind: 'files', worker: b.store.identity.key });
+    await until(() => b.engine.tasks.has(files.id)); await b.engine.accept(files.id); await until(() => files.state === 'done');
+    assert.equal(files.text, response); assert.equal((await readFile(join(files.stagedPath!, 'files', 'image.bin'))).length, 64_000);
+    assert.ok(!JSON.stringify(observed).includes('PRIVATE_FILES_'));
+    assert.ok(observed.every((event: any) => ['task.status', 'presence', 'governance.proposal', 'governance.vote'].includes(event.message.type)));
     const proposal = await b.propose({ type: 'remove', key: a.store.identity.key });
     await until(() => c.proposals.has(proposal)); assert.equal(b.membership.has(a.store.identity.key), true);
     await c.vote(proposal, true); await until(() => !b.membership.has(a.store.identity.key));

@@ -14,15 +14,20 @@ coding tasks through their own local **Codex, Claude Code, Cursor or Pi** CLI.
 The accepting teammate runs the task; you receive the streamed answer and, for
 code, a verified change archive to review and test locally.
 
-**Early alpha.** No account sharing, hosted task server or shared GitHub credentials.
+**Early alpha. Live CLI execution is currently disabled** until an OS-enforced
+sandbox and cook-owned project policy are implemented and verified. Peer, result
+and recovery flows can be tested with fake harnesses.
+
+No account sharing, hosted task server or shared GitHub credentials.
 This delegates work to a teammate's CLI; it does not move credits between accounts.
 
 ![Live local Codex workflow: invite Mia, Sam and Leo, approve cooks, configure pickup and receive verified code.](docs/kitchen-demo.gif)
 
-Recorded from **three independent local peer processes with real Codex work**:
+Earlier prototype recording from **three local peer processes with real Codex work**:
 invite → admission → settings → incoming task → returned code. Mia, Sam and Leo
 are aliases on one machine using the existing local account, not separate
-allowance pools. Captures are edited for time; the invite stays hidden.
+allowance pools. Captures are edited for time; the invite stays hidden. This
+recording predates the mandatory live-execution gate above.
 
 ## Run
 
@@ -90,8 +95,8 @@ work. Select a cook and press **Enter** to address your next task to them.
 `/to COOK_PREFIX` does the same; `/to auto` restores automatic selection.
 
 Press **s** for Settings: selected CLI, manual/automatic pickup, allowance
-disclosure, title visibility, source repository and allowance refresh. CLI,
-pickup and allowance preferences persist locally; source/title/destination
+disclosure, title visibility, source repository, allowance refresh, daily cook
+hours and requester recovery. CLI, pickup, allowance, hours and recovery persist locally; source/title/destination
 choices apply to the current session.
 
 Press **i** for Invite. The private invite is hidden by default: **c** copies it
@@ -108,6 +113,24 @@ Press **n** to type a question at the bottom. Coding recipes use a clean committ
 /title Fix empty-input handling
 Fix the parser when the input is empty. Add a regression test.
 ```
+
+For independent outputs such as images, switch to **Files** mode. The cook gets
+an empty task folder; outputs return as a verified tar, accompanied by the agent’s
+response. Code mode returns a complete Git diff including new/binary files,
+deletions and executable modes. Text questions return only the response.
+
+```text
+/files
+Create the requested files in this task folder.
+/question
+```
+
+The task detail panel has **Response / Result** views (**v** toggles). Response
+shows the cook’s answer, task state and delivery receipt. Result shows the Git
+diff preview or returned filenames. **e** prepares `/export ID NEW_DIRECTORY`:
+local export saves `response.txt` plus `changes.patch` or `files.tar`. It creates
+a new directory and refuses to overwrite one. Export never applies remote files
+to your project.
 
 Coding Kitchen chooses an available cook, preferring disclosed remaining
 allowance and randomizing ties. Hidden or unavailable allowance stays unknown.
@@ -129,17 +152,44 @@ assigns it or another cook can `/claim RECIPE`.
   unrelated changes. The requester authors the commit; no invented co-author identity.
 - **Handoff:** `/handoff RECIPE` stops the current cook and returns current files,
   partial patch and a progress note. Then `/offer RECIPE NEXT_COOK` starts a fresh
-  session from that checkpoint. After a disconnect, only the last received
-  checkpoint is recoverable; otherwise it starts from the original snapshot.
+  session from that checkpoint. A cook that becomes unreachable can be reassigned;
+  only the last received checkpoint is recoverable, otherwise the new cook starts
+  from the original source. Each reassignment uses a fresh attempt.
 - **Cancel:** `/cancel RECIPE` invalidates the attempt. Late results cannot replace
   it. A disconnected remote process may take time to stop; cancellation does not
   claim to erase work already received by a teammate.
 
 `/question` switches back to text-only tasks. `/share-title on` opts into showing
 the next recipe title to other approved cooks; titles are private by default.
-`/limits on` discloses allowance; `/harness codex|claude|cursor|pi` switches an idle
+`/limits on` discloses provider allowance and donated time; `/harness codex|claude|cursor|pi` switches an idle
 cook. `/config`, `/usage`, `/invite`, `/suggest FULL_KEY NAME`, `/remove KEY`, `/vote ID yes|no`,
 `/help` and `/quit` cover the remaining controls. ID prefixes must be unambiguous.
+
+## Cook hours and recovery
+
+`/hours unlimited` is the default. `/hours 4` donates up to four hours of task
+runtime per local day, across all requesters; `/hours 0` stops new starts.
+Fractions are supported. Idle online time does not count. The running task is
+allowed to finish even if it crosses the budget; the next one waits. Normal
+cancellation and finite task timeouts still apply. Usage is checkpointed locally,
+uses the saved cook timezone and survives restart; process downtime is not billed.
+Provider limits and this budget are independent. A provider with unknown/no quota
+can still contribute time; unknown quota is never reported as zero.
+
+Participants exchange private task pings every 30 seconds. Three consecutive
+misses mark a peer unavailable; one socket disconnect does not cancel work.
+Requester recovery defaults to `/recovery manual`. `/recovery auto` can offer the
+task to another available cook using a fresh attempt; that cook still applies
+its own manual/automatic acceptance policy. Reassignment can duplicate work that
+an unreachable cook has already started, so automatic recovery is opt-in.
+
+If the requester goes away, the cook finishes and saves its response/artifact
+locally. Delivery retries on reconnection and after restart until acknowledged.
+Retries do not duplicate results, and superseded attempts cannot replace current
+work. Membership revocation is separate from liveness and stops unauthorized
+activity immediately. Restarting an interrupted model run never silently resumes it.
+Kitchen wire protocol is **v2**; upgrade all peers together. Existing saved settings
+and code artifacts remain readable.
 
 ## Privacy and trust
 
@@ -157,9 +207,11 @@ cook. `/config`, `/usage`, `/invite`, `/suggest FULL_KEY NAME`, `/remove KEY`, `
   under `$XDG_DATA_HOME/coding-kitchen` or `~/.local/share/coding-kitchen`.
   `--state PATH` / `CODING_KITCHEN_HOME` override this location. One process and
   one active kitchen per state directory. Keep that directory private.
-- Cooks must be trusted. A task workspace is **not** an OS sandbox. The selected
-  CLI's own protections apply. Revocation stops future authorized traffic; it
-  cannot erase past plaintext or prevent an already accepted tool from running.
+- A task folder, system prompt and CLI permission dialog are **not** an OS
+  sandbox. Production ACP launch is currently blocked without a trusted local
+  isolation backend. Whole-process confinement, cook-owned project allowlists
+  and extensive adversarial verification are required before live execution or
+  release. Revocation cannot erase plaintext a teammate already received.
 - Governance is deliberately simple: one durable ballot per epoch. Split votes
   or an absent majority can stall membership changes; conflicting valid
   certificates freeze governance. There is no automatic quorum reduction or

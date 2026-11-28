@@ -8,3 +8,7 @@ export { parseCodexAllowance, readCodexAllowance } from './allowance.js';
 export { packChanges, readArtifact, stageArtifact, type VerifiedArtifact } from './artifacts.js';
 export { sourceSnapshot, createWorkspace, collectChanges, applyArtifact, createPullRequest } from './workspace.js';
 export { type Task } from './tasks.js';
+export { packFiles, readFilesArtifact, stageFiles, collectFiles, createFilesWorkspace, type FilesArtifact } from './files.js';
+export { exportTaskResult } from './results.js';
+export { Worktime, type WorktimeSnapshot } from './worktime.js';
+export { type SandboxLauncher, type AcpCommand } from './harness.js';

@@ -9,6 +9,7 @@ export const SettingsSchema = z.object({
   version: z.literal(1), name: z.string().trim().min(1).max(48).regex(/^[^\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]+$/),
   harness: z.enum(['codex', 'claude', 'cursor', 'pi']),
   auto: z.boolean(), discloseAllowance: z.boolean(),
+  dailyHours: z.number().min(0).max(24).nullable().optional(), autoReassign: z.boolean().optional(), cookTimeZone: z.string().max(100).optional(),
   invite: InviteSchema, history: HistorySchema,
   ballots: z.record(z.string(), z.string().regex(/^[a-f0-9]{64}$/)), frozen: z.boolean(),
 }).strict();

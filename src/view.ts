@@ -7,6 +7,7 @@ export type Panel = 'outgoing' | 'incoming' | 'cooks';
 export interface RecipeView {
   id: string; title: string; state: string; day: string; direction: 'outgoing' | 'incoming';
   counterparty: string; text: string; note: string; kind: string; local: boolean;
+  resultInfo?: string; delivery?: string;
 }
 export interface CookView { key: string; name: string; status: string; allowance: string; pending?: boolean }
 export interface DashboardView {
@@ -14,15 +15,19 @@ export interface DashboardView {
   cooks: CookView[]; recipes: RecipeView[]; proposals: { id: string; summary: string; votes: number }[];
   notice: string; repository: string | null; selected: string | null; permission: string | null;
   inviteCode: string; titleShared: boolean; fixture?: boolean; destinationName?: string | null;
+  dailyHours?: number | null; hours?: string; autoReassign?: boolean; executionReady?: boolean; taskMode?: string;
 }
 export const taskRows = (view: DashboardView, panel: Panel): RecipeView[] => view.recipes.filter(r => r.direction === panel);
-export function sessionView(session: KitchenSession, notice = '', repository: string | null = null, selected: string | null = null, titleShared = false): DashboardView {
-  const engine = session.engine, own = session.store.identity.key, allowance = remainingPercent(engine.allowance);
+export function sessionView(session: KitchenSession, notice = '', repository: string | null = null, selected: string | null = null, titleShared = false, taskMode = 'question'): DashboardView {
+  const engine = session.engine, own = session.store.identity.key, allowance = remainingPercent(engine.allowance), budget = engine.worktime?.snapshot();
   const name = (key?: string): string => !key ? 'unassigned' : key === own ? 'you' : session.membership.state.members.find(m => m.key === key)?.name ?? key.slice(0, 8);
   const recipes: RecipeView[] = [...engine.tasks.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map(task => ({
     id: task.id, title: terminalText(task.title), state: task.state, day: task.createdAt.slice(0, 10),
     direction: task.requester === own ? 'outgoing' : 'incoming', counterparty: name(task.requester === own ? task.worker : task.requester),
     text: terminalText(task.text), note: terminalText(task.note), kind: task.kind, local: true,
+    resultInfo: terminalText(task.resultInfo ?? (task.kind === 'question' ? 'Agent response only; no file artifact.' : 'No result artifact received yet.')),
+    delivery: task.delivery ? task.delivery.discarded ? 'Superseded; retained locally' : task.delivery.acknowledged ? 'Received by requester' : 'Saved; awaiting requester receipt'
+      : task.state === 'done' ? 'Received' : task.peerOffline ? task.requester === own ? 'Cook unavailable' : 'Requester offline; work continues' : 'In progress',
   }));
   for (const status of engine.statuses.values()) if (status.requester !== own && status.state === 'queued' && !engine.tasks.has(status.taskId)) recipes.push({
     id: status.taskId, title: terminalText(status.title ?? 'Private recipe'), state: 'available', day: status.createdAt.slice(0, 10), direction: 'incoming',
@@ -31,14 +36,19 @@ export function sessionView(session: KitchenSession, notice = '', repository: st
   return {
     kitchen: session.membership.state.name, locked: session.membership.state.locked, self: session.settings.name, key: own,
     harness: engine.harness.id, auto: engine.auto, discloseAllowance: engine.discloseAllowance,
+    dailyHours: engine.worktime?.limitHours ?? null, hours: budget ? `${(budget.usedMs / 3_600_000).toFixed(1)} h used · ${budget.limitHours === null ? 'unlimited' : `${budget.limitHours} h/day`}` : 'Unlimited',
+    autoReassign: engine.autoReassign ?? false, executionReady: engine.harness.executionReady !== false, taskMode,
     quota: allowance == null ? 'allowance unknown' : `${allowance}% left · ${engine.discloseAllowance ? 'shared' : 'private'}`,
     cooks: session.membership.state.members.map(cook => {
       const peer = engine.cooks.get(cook.key), online = session.network.isConnected(cook.key) && peer && Date.now() - peer.received < 90_000;
-      return { ...cook, status: cook.key === own ? 'you' : !online ? 'offline' : peer.presence.busy ? 'working' : peer.presence.auto ? 'auto · ready' : 'manual · ready',
-        allowance: cook.key === own ? (allowance == null ? 'unknown' : `${allowance}% left`) : online && peer.presence.remainingPercent != null ? `${peer.presence.remainingPercent}% left` : 'private' };
+      const quotaText = cook.key === own ? allowance == null ? 'unknown' : `${allowance}%` : online && peer.presence.remainingPercent != null ? `${peer.presence.remainingPercent}%` : '';
+      const minutes = cook.key === own ? budget ? budget.remainingMs === null ? null : budget.remainingMs / 60_000 : undefined : online ? peer.presence.dailyMinutesRemaining : undefined;
+      const hoursText = minutes === undefined ? '' : minutes === null ? 'hours unlimited' : `${(minutes / 60).toFixed(1)} h today`;
+      return { ...cook, status: cook.key === own ? 'you' : !online ? 'offline' : peer.presence.accepting === false ? 'unavailable' : peer.presence.busy ? 'working' : peer.presence.auto ? 'auto · ready' : 'manual · ready',
+        allowance: [quotaText, hoursText].filter(Boolean).join(' · ') || 'private' };
     }).concat([...session.joining].filter(([key]) => !session.membership.has(key)).map(([key, name]) => ({ key, name, status: 'awaiting admission', allowance: 'not connected', pending: true }))),
     recipes, proposals: [...session.proposals].map(([id, p]) => ({ id, summary: p.proposal.body.action.type, votes: p.votes.length })),
-    notice, repository: repository ? basename(repository) : null, selected, permission: null,
+    notice: notice || (engine.harness.executionReady === false ? 'Execution disabled: OS isolation and cook project policy must be configured first.' : ''), repository: repository ? basename(repository) : null, selected, permission: null,
     // Default view snapshots are safe to capture. Fetch the private invite only for an explicit local reveal/copy.
     inviteCode: '', titleShared,
   };

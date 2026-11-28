@@ -1,10 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
+import { spawn } from 'node:child_process';
 import { AcpHarness, remainingPercent, unknownAllowance, type HarnessEvent } from '../src/harness.js';
 
 const fixture = fileURLToPath(new URL('./fixtures/acp-agent.mjs', import.meta.url));
-const harness = () => new AcpHarness('custom', { command: process.execPath, args: [fixture] });
+// This local fake agent has no model/tools. Production launchers need OS isolation.
+const harness = () => new AcpHarness('custom', { command: process.execPath, args: [fixture] }, undefined,
+  (command, cwd) => spawn(command.command, command.args, { cwd, env: {}, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32' }));
+
+test('production ACP fails closed without a local isolation launcher', async () => {
+  const blocked = new AcpHarness('codex', { command: '/must-not-launch', args: [] });
+  assert.equal(blocked.executionReady, false);
+  await assert.rejects(blocked.run({ prompt: 'execute outside', cwd: process.cwd(), onEvent() {} }), /Execution disabled.*OS isolation/);
+});
 
 test('ACP streams answer text without relaying reasoning or terminal escape sequences', async () => {
   const events: HarnessEvent[] = [];

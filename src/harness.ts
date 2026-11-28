@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { dirname, isAbsolute, join } from 'node:path';
 import { access } from 'node:fs/promises';
@@ -34,12 +34,15 @@ export interface HarnessTask {
 export interface HarnessResult { text: string; stopReason: string; completed: boolean }
 export interface Harness {
   readonly id: HarnessId;
+  readonly executionReady?: boolean;
   run(task: HarnessTask): Promise<HarnessResult>;
   allowance(): Promise<Allowance>;
 }
 export interface AcpCommand {
   command: string; args: string[]; env?: Record<string, string>;
 }
+/** Supplied by trusted local isolation code, never by a peer or task prompt. */
+export type SandboxLauncher = (command: AcpCommand, workspace: string) => ChildProcessWithoutNullStreams;
 const MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
 
 export function terminalText(text: string): string {
@@ -48,10 +51,12 @@ export function terminalText(text: string): string {
 }
 
 export class AcpHarness implements Harness {
-  constructor(readonly id: HarnessId, private config: AcpCommand, private readAllowance?: () => Promise<Allowance>) {}
+  constructor(readonly id: HarnessId, private config: AcpCommand, private readAllowance?: () => Promise<Allowance>, private launcher?: SandboxLauncher) {}
+  get executionReady(): boolean { return !!this.launcher; }
   async allowance(): Promise<Allowance> { return this.readAllowance ? this.readAllowance() : unknownAllowance(); }
 
   async run(task: HarnessTask): Promise<HarnessResult> {
+    if (!this.launcher) throw new Error('Execution disabled: configure and verify an OS isolation backend and cook project policy first. A working directory or system prompt is not a sandbox.');
     if (!isAbsolute(task.cwd)) throw new Error('Harness workspace must be an absolute path');
     if (Buffer.byteLength(task.prompt) > 128 * 1024) throw new Error('Task prompt exceeds size limit');
     task.signal?.throwIfAborted();
@@ -59,10 +64,7 @@ export class AcpHarness implements Harness {
     if (!Number.isFinite(timeoutMs) || timeoutMs < 1 || timeoutMs > 60 * 60_000) throw new Error('Task timeout must be finite and at most one hour');
     const controller = new AbortController();
     const signal = task.signal ? AbortSignal.any([task.signal, controller.signal]) : controller.signal;
-    const child = spawn(this.config.command, this.config.args, {
-      cwd: task.cwd, env: { ...process.env, ...this.config.env }, shell: false,
-      stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32',
-    });
+    const child = this.launcher(this.config, task.cwd);
     let stderr = '', text = '', outputBytes = 0;
     let failure: Error | undefined;
     const die = (error: Error): void => { failure ??= error; controller.abort(error); };

@@ -1,15 +1,16 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type { KitchenSession } from './session.js';
+import { exportTaskResult } from './results.js';
 import { readArtifact } from './artifacts.js';
 import { applyArtifact, createPullRequest } from './workspace.js';
 import { terminalText } from './harness.js';
 import type { PermissionGate } from './ui.js';
 import type { Screen } from './view.js';
 
-export interface CommandResult { notice?: string; repository?: string | null; selected?: string | null; titleShared?: boolean; destinationName?: string | null; screen?: Screen }
+export interface CommandResult { notice?: string; repository?: string | null; selected?: string | null; titleShared?: boolean; destinationName?: string | null; screen?: Screen; taskMode?: 'question' | 'code' | 'files' }
 
-export const COMMAND_HELP = '/help · /config · /invite · /to COOK|auto · /accept ID · /decline ID · /claim ID · /offer ID COOK · /show ID · /cancel ID · /handoff ID · /repo PATH · /question · /title TEXT · /share-title on|off · /auto on|off · /limits on|off · /harness codex|claude|cursor|pi · /admit KEY · /suggest KEY NAME · /remove KEY · /lock · /vote ID yes|no · /apply ID yes · /pr ID yes · /refresh · /usage · /quit';
+export const COMMAND_HELP = '/help · /config · /invite · /to COOK|auto · /accept ID · /decline ID · /claim ID · /offer ID COOK · /show ID · /cancel ID · /handoff ID · /repo PATH · /question · /files · /export ID NEW_DIRECTORY · /hours unlimited|0–24 · /recovery manual|auto · /title TEXT · /share-title on|off · /auto on|off · /limits on|off · /harness codex|claude|cursor|pi · /admit KEY · /suggest KEY NAME · /remove KEY · /lock · /vote ID yes|no · /apply ID yes · /pr ID yes · /refresh · /usage · /quit';
 export function uniqueId(prefix: string | undefined, ids: Iterable<string>): string {
   if (!prefix || prefix.length < 4) throw new Error('Use at least four characters of the displayed ID/key');
   const matches = [...ids].filter(id => id.startsWith(prefix));
@@ -17,12 +18,13 @@ export function uniqueId(prefix: string | undefined, ids: Iterable<string>): str
 }
 const toggle = (word?: string): boolean => { if (!['on', 'off'].includes(word ?? '')) throw new Error('Choose on or off'); return word === 'on'; };
 export function commandHandler(session: KitchenSession, gate: PermissionGate, quit: () => void) {
+  let files = false;
   let repository: string | null = null, title: string | undefined, shareTitle = false, destination: string | undefined;
   return async (line: string): Promise<CommandResult> => {
     const engine = session.engine;
     if (!line.trim()) return {};
     if (!line.startsWith('/')) {
-      const task = await engine.submit(line, { ...(repository ? { repository } : {}), ...(title ? { title } : {}), ...(destination ? { worker: destination } : {}), shareTitle }); title = undefined;
+      const task = await engine.submit(line, { ...(repository ? { repository } : {}), ...(files ? { kind: 'files' as const } : {}), ...(title ? { title } : {}), ...(destination ? { worker: destination } : {}), shareTitle }); title = undefined;
       return { selected: task.id, notice: `Recipe ${task.id.slice(0, 8)} ${task.state}.` };
     }
     const [command, ...args] = line.trim().split(/\s+/);
@@ -38,8 +40,9 @@ export function commandHandler(session: KitchenSession, gate: PermissionGate, qu
     if (command === '/config' || command === '/settings') return { screen: 'settings', notice: 'Local settings. ↑↓ choose, Enter changes a value.' };
     if (command === '/refresh') { await engine.refreshAllowance(); return { notice: 'Allowance refreshed.' }; }
     if (command === '/quit') { quit(); return {}; }
-    if (command === '/repo') { const path = line.slice(6).trim(); if (!path) throw new Error('Provide a repository path after /repo'); repository = resolve(path); return { repository, notice: 'Next task sends a clean committed snapshot to its accepting cook.' }; }
-    if (command === '/question') { repository = null; return { repository, notice: 'Next recipe is a text question.' }; }
+    if (command === '/repo') { const path = line.slice(6).trim(); if (!path) throw new Error('Provide a repository path after /repo'); repository = resolve(path); files = false; return { repository, taskMode: 'code', notice: 'Next task sends a clean committed snapshot to its accepting cook.' }; }
+    if (command === '/files') { repository = null; files = true; return { repository, taskMode: 'files', notice: 'Next task returns independent files from its isolated task folder.' }; }
+    if (command === '/question') { repository = null; files = false; return { repository, taskMode: 'question', notice: 'Next recipe is a text question.' }; }
     if (command === '/title') { title = terminalText(line.slice(7).trim()).slice(0, 120); return { notice: `Next title: ${title}` }; }
     if (command === '/share-title') { shareTitle = toggle(args[0]); return { titleShared: shareTitle, notice: `Title visibility: ${shareTitle ? 'approved cooks' : 'participants only'}` }; }
     if (command === '/show') return { selected: id(), notice: 'Selected recipe.' };
@@ -47,6 +50,20 @@ export function commandHandler(session: KitchenSession, gate: PermissionGate, qu
     if (command === '/auto' || command === '/limits') {
       if (command === '/auto') await engine.setAuto(toggle(args[0])); else engine.discloseAllowance = toggle(args[0]);
       await session.persist(); await engine.announce(); return { notice: command === '/auto' ? `Automatic pickup ${engine.auto ? 'enabled' : 'disabled'}. Tool decisions remain local.` : `Allowance disclosure ${engine.discloseAllowance ? 'enabled' : 'disabled'}.` };
+    }
+    if (command === '/hours') {
+      const word = args[0]; if (word !== 'unlimited' && (!word || !/^\d+(?:\.\d+)?$/.test(word))) throw new Error('Use /hours unlimited or /hours NUMBER (0–24)');
+      await engine.setHours(word === 'unlimited' ? null : Number(word)); await session.persist();
+      return { notice: `Daily cook budget: ${engine.worktime.limitHours ?? 'unlimited'}${engine.worktime.limitHours === null ? '' : ' hours'}. Running tasks keep going.` };
+    }
+    if (command === '/recovery') {
+      if (!['auto', 'manual'].includes(args[0] ?? '')) throw new Error('Use /recovery manual|auto');
+      await engine.setRecovery(args[0] === 'auto'); await session.persist(); return { notice: `Requester recovery: ${args[0]}. Cook acceptance policy stays local.` };
+    }
+    if (command === '/export') {
+      const task = engine.own(id()), destination = line.trim().replace(/^\/export\s+\S+\s*/, '');
+      if (!destination) throw new Error('Use /export ID NEW_DIRECTORY');
+      const target = resolve(destination); await exportTaskResult(task, target); return { notice: `Exported response${task.kind === 'code' ? ' and changes.patch' : task.kind === 'files' ? ' and files.tar' : ''} to ${target}.` };
     }
     if (command === '/usage') return { notice: `${engine.allowance.note} ${engine.allowance.windows.map(w => `${w.label}: ${w.usedPercent}% used; resets ${w.resetsAt ?? 'unknown'}`).join(' · ')}${engine.allowance.credits ? ` · credits: ${engine.allowance.credits.unlimited ? 'unlimited' : engine.allowance.credits.balance ?? 'balance unknown'}` : ' · credits unknown'}` };
     if (command === '/harness') {

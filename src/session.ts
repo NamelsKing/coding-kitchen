@@ -17,18 +17,19 @@ export class KitchenSession extends EventEmitter {
     super();
     this.membership = new Membership(settings.invite, settings.history, settings.ballots, settings.frozen);
     this.network = new KitchenNetwork(store.identity, this.membership, options.network, () => this.persist());
-    this.engine = new TaskEngine(this.network, store, harness, { auto: settings.auto, discloseAllowance: settings.discloseAllowance, ...options.engine });
+    this.engine = new TaskEngine(this.network, store, harness, { auto: settings.auto, discloseAllowance: settings.discloseAllowance, dailyHours: settings.dailyHours ?? null, autoReassign: settings.autoReassign ?? false, ...(settings.cookTimeZone ? { timeZone: settings.cookTimeZone } : {}), ...options.engine });
     this.network.on('join-request', ({ key, name }: { key: string; name: string }) => { if (this.joining.size < 128) this.joining.set(key, name); this.emit('change'); });
     this.network.on('warning', error => this.emit('notice', error.message));
     this.engine.on('notice', text => this.emit('notice', text)); this.engine.on('change', () => this.emit('change'));
     this.network.on('control', ({ from, message }: { from: string; message: PublicControl }) => {
       this.serial = this.serial.then(() => this.governance(from, message)).catch(error => { this.emit('notice', error.message); });
     });
-    this.network.on('membership', () => { this.prune(); this.emit('change'); void this.engine.announce().catch(() => {}); });
+    this.network.on('membership', () => { this.prune(); this.emit('change'); void this.engine.membershipChanged().then(() => this.engine.announce()).catch(error => this.emit('notice', error.message)); });
     this.network.on('connected', () => { if (!this.membership.has(this.store.identity.key)) void this.network.requestAdmission(settings.name).catch(error => this.emit('notice', error.message)); });
   }
   async persist(ballots = this.membership.savedBallots): Promise<void> {
     this.settings.history = this.membership.history; this.settings.ballots = ballots; this.settings.frozen = this.membership.frozen;
+    this.settings.dailyHours = this.engine.worktime.limitHours; this.settings.cookTimeZone = this.engine.worktime.timeZone; this.settings.autoReassign = this.engine.autoReassign;
     this.settings.auto = this.engine.auto; this.settings.discloseAllowance = this.engine.discloseAllowance;
     await this.store.saveSettings(this.settings);
   }
@@ -96,6 +97,6 @@ export async function configuredHarness(id: Settings['harness']): Promise<Harnes
   try { return await defaultHarness(id); }
   catch (error) {
     const message = (error as Error).message;
-    return { id, async allowance() { return unknownAllowance(message); }, async run() { throw new Error(message); } };
+    return { id, executionReady: false, async allowance() { return unknownAllowance(message); }, async run() { throw new Error(message); } };
   }
 }
