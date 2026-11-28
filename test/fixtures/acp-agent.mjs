@@ -1,0 +1,35 @@
+let input = '', permissions = new Map();
+const send = value => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...value }) + '\n');
+const update = (kind, text) => send({ method: 'session/update', params: { sessionId: 'test-session', update: { sessionUpdate: kind, content: { type: 'text', text } } } });
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', chunk => {
+  input += chunk;
+  let end;
+  while ((end = input.indexOf('\n')) >= 0) {
+    const line = input.slice(0, end); input = input.slice(end + 1);
+    if (!line) continue;
+    const message = JSON.parse(line);
+    if (!message.method) {
+      const promptId = permissions.get(message.id);
+      if (promptId) {
+        update('agent_message_chunk', message.result?.outcome?.optionId === 'once' ? 'approved' : 'denied');
+        send({ id: promptId, result: { stopReason: 'end_turn' } }); permissions.delete(message.id);
+      }
+      continue;
+    }
+    if (message.method === 'initialize') send({ id: message.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+    else if (message.method === 'session/new') send({ id: message.id, result: { sessionId: 'test-session' } });
+    else if (message.method === 'session/prompt') {
+      const text = message.params.prompt[0].text;
+      if (text === 'hang') continue;
+      if (text === 'permission') {
+        permissions.set('permission-1', message.id);
+        send({ id: 'permission-1', method: 'session/request_permission', params: { sessionId: 'test-session', toolCall: { toolCallId: 'edit-1', title: 'Edit fixture file' }, options: [{ optionId: 'once', name: 'Allow once', kind: 'allow_once' }, { optionId: 'always', name: 'Always allow', kind: 'allow_always' }] } });
+      } else {
+        update('agent_thought_chunk', 'PRIVATE_REASONING_SENTINEL');
+        update('agent_message_chunk', 'hello '); update('agent_message_chunk', 'kitchen\u001b[31m');
+        send({ id: message.id, result: { stopReason: text === 'refuse' ? 'refusal' : 'end_turn' } });
+      }
+    }
+  }
+});

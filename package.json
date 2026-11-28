@@ -1,0 +1,66 @@
+{
+  "name": "coding-kitchen",
+  "version": "0.1.0",
+  "description": "A private peer-to-peer task kitchen for small development teams.",
+  "type": "module",
+  "bin": {
+    "kitchen": "dist/cli.js"
+  },
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "docs"
+  ],
+  "engines": {
+    "node": ">=22.20.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "check": "tsc --noEmit",
+    "test": "node --import tsx --test test/*.test.ts test/*.test.tsx",
+    "test:network": "node --import tsx --test test/network/*.test.ts",
+    "test:live": "node --import tsx scripts/live-check.ts",
+    "test:live:recipe": "node --import tsx scripts/live-recipe.ts",
+    "demo:frames": "FORCE_COLOR=1 node --import tsx scripts/render-demo.tsx",
+    "dev": "node --import tsx src/cli.tsx",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "@agentclientprotocol/claude-agent-acp": "^0.113.0",
+    "@agentclientprotocol/codex-acp": "^2.12.1",
+    "@agentclientprotocol/sdk": "^2.12.0",
+    "hypercore-crypto": "^3.6.0",
+    "hyperdht": "6.37.0",
+    "hyperswarm": "4.17.2",
+    "ink": "^6.0.1",
+    "ink-text-input": "^6.0.0",
+    "react": "^19.0.0",
+    "tar-stream": "^3.1.7",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@fission-ai/openspec": "2.2.0",
+    "@hyperswarm/testnet": "^3.1.0",
+    "@resvg/resvg-js": "^2.6.2",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.0.0",
+    "@types/tar-stream": "^3.1.4",
+    "ink-testing-library": "^4.0.0",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.0"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/NamelsKing/coding-kitchen.git"
+  }
+}

@@ -1,0 +1,15 @@
+node_modules/
+dist/
+coverage/
+.kitchen/
+.env*
+*.log
+.DS_Store
+.agents/
+.claude/
+.cursor/
+.codex/
+openspec/
+AGENTS.md
+CLAUDE.md
+.local/

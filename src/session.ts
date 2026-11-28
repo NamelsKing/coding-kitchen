@@ -1,0 +1,101 @@
+import { EventEmitter } from 'node:events';
+import { z } from 'zod';
+import { digest, type PeerKey } from './identity.js';
+import { Membership, ProposalSchema, VoteSchema, type Proposal, type Vote, type MembershipAction } from './membership.js';
+import { KitchenNetwork, type NetworkOptions, type PublicControl } from './network.js';
+import { KitchenStore, type Settings } from './store.js';
+import { defaultHarness, unknownAllowance, type Harness } from './harness.js';
+import { TaskEngine, type EngineOptions } from './engine.js';
+
+const Pending = z.object({ proposal: ProposalSchema, votes: z.array(VoteSchema).max(128) });
+export class KitchenSession extends EventEmitter {
+  readonly membership: Membership; readonly network: KitchenNetwork; readonly engine: TaskEngine;
+  readonly joining = new Map<PeerKey, string>();
+  readonly proposals = new Map<string, { proposal: Proposal; votes: Vote[] }>();
+  private serial = Promise.resolve();
+  constructor(readonly store: KitchenStore, readonly settings: Settings, harness: Harness, options: { network?: NetworkOptions; engine?: EngineOptions } = {}) {
+    super();
+    this.membership = new Membership(settings.invite, settings.history, settings.ballots, settings.frozen);
+    this.network = new KitchenNetwork(store.identity, this.membership, options.network, () => this.persist());
+    this.engine = new TaskEngine(this.network, store, harness, { auto: settings.auto, discloseAllowance: settings.discloseAllowance, ...options.engine });
+    this.network.on('join-request', ({ key, name }: { key: string; name: string }) => { if (this.joining.size < 128) this.joining.set(key, name); this.emit('change'); });
+    this.network.on('warning', error => this.emit('notice', error.message));
+    this.engine.on('notice', text => this.emit('notice', text)); this.engine.on('change', () => this.emit('change'));
+    this.network.on('control', ({ from, message }: { from: string; message: PublicControl }) => {
+      this.serial = this.serial.then(() => this.governance(from, message)).catch(error => { this.emit('notice', error.message); });
+    });
+    this.network.on('membership', () => { this.prune(); this.emit('change'); void this.engine.announce().catch(() => {}); });
+    this.network.on('connected', () => { if (!this.membership.has(this.store.identity.key)) void this.network.requestAdmission(settings.name).catch(error => this.emit('notice', error.message)); });
+  }
+  async persist(ballots = this.membership.savedBallots): Promise<void> {
+    this.settings.history = this.membership.history; this.settings.ballots = ballots; this.settings.frozen = this.membership.frozen;
+    this.settings.auto = this.engine.auto; this.settings.discloseAllowance = this.engine.discloseAllowance;
+    await this.store.saveSettings(this.settings);
+  }
+  private prune(): void {
+    for (const [id, pending] of this.proposals) if (pending.proposal.body.epoch <= this.membership.state.epoch) this.proposals.delete(id);
+    for (const key of this.joining.keys()) if (this.membership.has(key)) this.joining.delete(key);
+  }
+  private saveProposals(): Promise<void> { return this.store.save('proposals.json', [...this.proposals.values()]); }
+  async start(): Promise<void> {
+    const saved = await this.store.read('proposals.json');
+    if (saved) for (const pending of z.array(Pending).max(32).parse(saved)) {
+      try {
+        const proposal = this.membership.checkProposal(pending.proposal);
+        pending.votes.forEach(vote => this.membership.checkVote(proposal, vote)); this.proposals.set(digest(proposal), pending);
+      } catch { /* Historical/stale proposals do not override verified membership. */ }
+    }
+    await this.engine.start(); await this.network.start();
+  }
+  async propose(action: MembershipAction): Promise<string> {
+    const proposal = this.membership.propose(this.store.identity, action), id = digest(proposal);
+    if (this.proposals.size >= 32) throw new Error('Too many pending proposals');
+    this.proposals.set(id, { proposal, votes: [] }); await this.saveProposals();
+    await this.network.broadcast({ type: 'governance.proposal', proposal });
+    await this.vote(id, true); return id;
+  }
+  async vote(id: string, approve: boolean): Promise<void> {
+    const pending = this.proposals.get(id); if (!pending) throw new Error('Unknown membership proposal');
+    const vote = await this.membership.vote(this.store.identity, pending.proposal, approve, ballots => this.persist(ballots));
+    await this.network.broadcast({ type: 'governance.vote', proposal: pending.proposal, vote }); await this.recordVote(pending.proposal, vote);
+  }
+  private async governance(from: string, message: PublicControl): Promise<void> {
+    if (message.type === 'governance.suggest' && this.joining.size < 128) { this.joining.set(message.key, message.name); this.emit('change'); }
+    if (message.type === 'governance.proposal') {
+      const proposal = this.membership.checkProposal(message.proposal);
+      if (proposal.body.proposer !== from || this.proposals.size >= 32) throw new Error('Invalid or excessive proposal');
+      const id = digest(proposal); if (!this.proposals.has(id)) this.proposals.set(id, { proposal, votes: [] });
+      await this.saveProposals(); this.emit('change');
+    }
+    if (message.type === 'governance.vote') await this.recordVote(message.proposal, message.vote);
+  }
+  private async recordVote(proposal: Proposal, vote: Vote): Promise<void> {
+    this.membership.checkVote(proposal, vote);
+    const id = digest(proposal);
+    const pending = this.proposals.get(id) ?? { proposal, votes: [] };
+    const previous = pending.votes.find(item => item.key === vote.key);
+    if (previous && previous.approve !== vote.approve) throw new Error('Cook sent contradictory membership votes');
+    if (!previous) pending.votes.push(vote);
+    if (!this.proposals.has(id) && this.proposals.size >= 32) throw new Error('Too many membership proposals');
+    this.proposals.set(id, pending); await this.saveProposals();
+    const majority = this.membership.state.locked ? Math.floor(this.membership.state.members.length / 2) + 1 : 1;
+    if ([true, false].some(approved => pending.votes.filter(item => item.approve === approved).length >= majority)) {
+      this.membership.commit(this.membership.certify(proposal, pending.votes)); await this.persist();
+      this.prune(); await this.saveProposals(); await this.network.syncMembership();
+    }
+    this.emit('change');
+  }
+  async setHarness(id: Settings['harness']): Promise<void> {
+    if ([...this.engine.tasks.values()].some(task => task.worker === this.store.identity.key && ['offered', 'cooking'].includes(task.state))) throw new Error('Finish or decline current work before switching harness');
+    this.engine.harness = await defaultHarness(id); this.settings.harness = id; await this.persist(); await this.engine.refreshAllowance();
+  }
+  async stop(): Promise<void> { await this.engine.stop(); await this.serial; await this.persist(); await this.network.stop(); await this.store.close(); }
+}
+
+export async function configuredHarness(id: Settings['harness']): Promise<Harness> {
+  try { return await defaultHarness(id); }
+  catch (error) {
+    const message = (error as Error).message;
+    return { id, async allowance() { return unknownAllowance(message); }, async run() { throw new Error(message); } };
+  }
+}

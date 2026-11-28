@@ -1,0 +1,35 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+import { AcpHarness, remainingPercent, unknownAllowance, type HarnessEvent } from '../src/harness.js';
+
+const fixture = fileURLToPath(new URL('./fixtures/acp-agent.mjs', import.meta.url));
+const harness = () => new AcpHarness('custom', { command: process.execPath, args: [fixture] });
+
+test('ACP streams answer text without relaying reasoning or terminal escape sequences', async () => {
+  const events: HarnessEvent[] = [];
+  const result = await harness().run({ prompt: 'hello', cwd: process.cwd(), onEvent: event => events.push(event), timeoutMs: 3000 });
+  assert.equal(result.text, 'hello kitchen');
+  assert.equal(result.completed, true);
+  assert.equal(events.filter(event => event.type === 'text').length, 2);
+  assert.ok(!JSON.stringify(events).includes('PRIVATE_REASONING_SENTINEL'));
+  assert.ok(!JSON.stringify(events).includes('31m'));
+});
+
+test('ACP permissions require a local decision and cannot become durable grants', async () => {
+  const task = { prompt: 'permission', cwd: process.cwd(), onEvent: () => {}, timeoutMs: 3000 };
+  assert.equal((await harness().run(task)).text, 'denied');
+  assert.equal((await harness().run({ ...task, onPermission: async () => 'always' })).text, 'denied');
+  assert.equal((await harness().run({ ...task, onPermission: async () => 'once' })).text, 'approved');
+});
+
+test('a refusal is not task completion and an uncooperative harness has a finite timeout', async () => {
+  assert.equal((await harness().run({ prompt: 'refuse', cwd: process.cwd(), onEvent: () => {}, timeoutMs: 3000 })).completed, false);
+  await assert.rejects(harness().run({ prompt: 'hang', cwd: process.cwd(), onEvent: () => {}, timeoutMs: 100 }), /timed out/);
+});
+
+test('unknown quotas stay unknown and invalid utilization cannot influence scheduling', () => {
+  assert.equal(remainingPercent(unknownAllowance()), null);
+  assert.equal(remainingPercent({ ...unknownAllowance(), source: 'snapshot', windows: [{ label: 'weekly', usedPercent: 15, resetsAt: null, minutes: 10080 }, { label: 'five-hour', usedPercent: 80, resetsAt: null, minutes: 300 }] }), 20);
+  assert.equal(remainingPercent({ ...unknownAllowance(), windows: [{ label: 'bad', usedPercent: -4, resetsAt: null, minutes: null }] }), null);
+});

@@ -1,0 +1,10 @@
+export { KitchenSession, configuredHarness } from './session.js';
+export { KitchenStore, type Settings } from './store.js';
+export { KitchenNetwork, type Presence, type SharedStatus } from './network.js';
+export { TaskEngine, type EngineOptions, type TaskNetwork } from './engine.js';
+export { Membership, createInvite, encodeInvite, decodeInvite } from './membership.js';
+export { AcpHarness, defaultHarness, unknownAllowance, remainingPercent, type Harness, type HarnessTask, type HarnessResult, type HarnessEvent, type Allowance } from './harness.js';
+export { parseCodexAllowance, readCodexAllowance } from './allowance.js';
+export { packChanges, readArtifact, stageArtifact, type VerifiedArtifact } from './artifacts.js';
+export { sourceSnapshot, createWorkspace, collectChanges, applyArtifact, createPullRequest } from './workspace.js';
+export { type Task } from './tasks.js';
