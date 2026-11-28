@@ -7,10 +7,11 @@ import { applyArtifact, createPullRequest } from './workspace.js';
 import { terminalText } from './harness.js';
 import type { PermissionGate } from './ui.js';
 import type { Screen } from './view.js';
+import { AUDIT_COMMANDS, type AuditMetadata } from './logging.js';
 
 export interface CommandResult { notice?: string; repository?: string | null; selected?: string | null; titleShared?: boolean; destinationName?: string | null; screen?: Screen; taskMode?: 'question' | 'code' | 'files' }
 
-export const COMMAND_HELP = '/help · /config · /invite · /to COOK|auto · /accept ID · /decline ID · /claim ID · /offer ID COOK · /show ID · /cancel ID · /handoff ID · /repo PATH · /question · /files · /export ID NEW_DIRECTORY · /hours unlimited|0–24 · /recovery manual|auto · /title TEXT · /share-title on|off · /auto on|off · /limits on|off · /harness codex|claude|cursor|pi · /admit KEY · /suggest KEY NAME · /remove KEY · /lock · /vote ID yes|no · /apply ID yes · /pr ID yes · /refresh · /usage · /quit';
+export const COMMAND_HELP = '/help · /config · /logs · /invite · /to COOK|auto · /accept ID · /decline ID · /claim ID · /offer ID COOK · /show ID · /cancel ID · /handoff ID · /repo PATH · /question · /files · /export ID NEW_DIRECTORY · /hours unlimited|0–24 · /recovery manual|auto · /title TEXT · /share-title on|off · /auto on|off · /limits on|off · /harness codex|claude|cursor|pi · /admit KEY · /suggest KEY NAME · /remove KEY · /lock · /vote ID yes|no · /apply ID yes · /pr ID yes · /refresh · /usage · /quit';
 export function uniqueId(prefix: string | undefined, ids: Iterable<string>): string {
   if (!prefix || prefix.length < 4) throw new Error('Use at least four characters of the displayed ID/key');
   const matches = [...ids].filter(id => id.startsWith(prefix));
@@ -20,7 +21,7 @@ const toggle = (word?: string): boolean => { if (!['on', 'off'].includes(word ??
 export function commandHandler(session: KitchenSession, gate: PermissionGate, quit: () => void) {
   let files = false;
   let repository: string | null = null, title: string | undefined, shareTitle = false, destination: string | undefined;
-  return async (line: string): Promise<CommandResult> => {
+  const execute = async (line: string): Promise<CommandResult> => {
     const engine = session.engine;
     if (!line.trim()) return {};
     if (!line.startsWith('/')) {
@@ -37,6 +38,10 @@ export function commandHandler(session: KitchenSession, gate: PermissionGate, qu
       return { destinationName: name, notice: `Next tasks go to ${name}. Use /to auto for automatic selection.` };
     }
     if (command === '/help') return { screen: 'help', notice: 'Keyboard controls and commands.' };
+    if (command === '/logs') {
+      const p = session.store.logs.policy;
+      return { notice: `Private operational logs: ${session.store.logs.root} · ${p.retentionDays} days · ${p.maxFileBytes} bytes/${p.maxLines} lines per file · ${p.maxFiles} files/${p.maxTotalBytes} bytes total. No task content.` };
+    }
     if (command === '/config' || command === '/settings') return { screen: 'settings', notice: 'Local settings. ↑↓ choose, Enter changes a value.' };
     if (command === '/refresh') { await engine.refreshAllowance(); return { notice: 'Allowance refreshed.' }; }
     if (command === '/quit') { quit(); return {}; }
@@ -103,5 +108,12 @@ export function commandHandler(session: KitchenSession, gate: PermissionGate, qu
         bodyFile, paths: [...artifact.manifest.deleted, ...artifact.manifest.files.map(f => f.path)], expectedBase: task.baseCommit }) };
     } else throw new Error('Unknown command. /help lists the kitchen controls.');
     return { notice: 'Done.' };
+  };
+  return async (line: string): Promise<CommandResult> => {
+    if (!line.trim()) return {};
+    const word = line.startsWith('/') ? line.trim().split(/\s+/, 1)[0]!.slice(1) : 'submit';
+    const command = (AUDIT_COMMANDS as readonly string[]).includes(word) ? word as AuditMetadata['command'] : 'unknown';
+    try { const result = await execute(line); session.store.logs.record('command.finished', { command, outcome: 'success' }); return result; }
+    catch (error) { session.store.logs.record('command.finished', { command, outcome: 'failure' }); throw error; }
   };
 }

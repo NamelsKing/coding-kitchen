@@ -98,3 +98,40 @@ response bytes, artifact bytes and completion metadata. Offer/ready/receipt
 messages allow idempotent retry and preserve final results when either process
 restarts. Interrupted execution itself is never automatically resumed. Private
 pings use nonces and consecutive misses; public presence is only a scheduling hint.
+
+## Operational logging
+
+`KitchenStore` owns `store.logs`, an `AuditLog`, for writable sessions. It starts
+after the state lock is acquired and closes/flushed with the store. Read-only
+`store.open(false)` does not create logs. Subscribe to `store.logs.on('warning',
+handler)` before opening for fixed, content-free failure notices; sessions forward
+them as `notice`. An unsafe log directory on startup rejects `open()` and releases
+the state lock. Runtime failures warn and leave task state independently persisted.
+
+Defaults exported as `DEFAULT_LOG_POLICY`: seven-day retention, UTC daily rotation,
+1 MiB or 10,000 lines per segment, 14 segments and 10 MiB total. Cleanup runs on
+startup/writes and every 60 seconds while idle. All limits apply together, so
+high volume can retain less than seven days. A new segment is used on every restart.
+Only managed filenames are pruned; links and non-private managed files are rejected.
+
+Trusted local callers may override these finite limits when constructing a store:
+
+```ts
+const store = new KitchenStore('/absolute/private/team-state', {
+  policy: { retentionDays: 7, maxFileBytes: 1_048_576, maxLines: 10_000,
+    maxFiles: 14, maxTotalBytes: 10_485_760 },
+});
+store.logs.on('warning', message => console.error(message));
+await store.open();
+// record() accepts fixed event names and allowlisted enums, IDs, booleans/counts.
+store.logs.record('task.changed', { taskId: recipe.id, state: 'queued' });
+await store.logs.flush();
+await store.close();
+```
+
+Overrides never come from task/peer messages. The queue holds at most 1,024
+operations; overflow is summarized by `log.dropped`, invalid metadata by
+`log.invalid`. Unknown fields are stripped before queueing, not serialized.
+Do not add free-form task text, paths, CLI arguments or raw errors to events.
+This is best-effort content-free diagnostics, not an agent transcript or proof
+of OS confinement. Task/result data retention is separate.

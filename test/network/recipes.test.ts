@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import createTestnet from '@hyperswarm/testnet';
-import { mkdtemp, mkdir, rm, writeFile, readFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, writeFile, readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { KitchenStore } from '../../src/store.js';
@@ -67,5 +67,14 @@ test('three real local peers admit cooks, return private code, and revoke the cr
     await c.vote(proposal, true); await until(() => !b.membership.has(a.store.identity.key));
     assert.equal(c.membership.has(a.store.identity.key), false);
     assert.ok(!notices.some(text => /checksum|direction|provenance|unknown private|incomplete/i.test(text)), notices.join('\n'));
+    for (const store of stores) {
+      await store.logs.flush();
+      const text = (await Promise.all((await readdir(store.logs.root)).map(name => readFile(join(store.logs.root, name), 'utf8')))).join('');
+      const records = text.trim().split('\n').map(line => JSON.parse(line));
+      assert(records.some(record => record.event === 'session.started'));
+      assert(records.some(record => record.event === 'peer.connected'));
+      assert(records.some(record => record.event === 'membership.changed' && record.locked));
+      assert(!text.includes('PRIVATE_')); assert(!text.includes(invite.discoverySecret));
+    }
   } finally { await Promise.all(sessions.map(s => s.stop())); await net.destroy(); await rm(root, { recursive: true, force: true }); }
 });

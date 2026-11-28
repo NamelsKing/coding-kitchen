@@ -12,3 +12,4 @@ export { packFiles, readFilesArtifact, stageFiles, collectFiles, createFilesWork
 export { exportTaskResult } from './results.js';
 export { Worktime, type WorktimeSnapshot } from './worktime.js';
 export { type SandboxLauncher, type AcpCommand } from './harness.js';
+export { AuditLog, DEFAULT_LOG_POLICY, type LogPolicy, type LogOptions, type AuditEvent, type AuditMetadata } from './logging.js';

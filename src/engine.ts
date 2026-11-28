@@ -41,6 +41,7 @@ export class TaskEngine extends EventEmitter {
   private heartbeat?: NodeJS.Timeout; private quotaTimer?: NodeJS.Timeout;
   private serial = Promise.resolve(); private closing = false;
   private savedRecords = new Map<string, string>();
+  private auditRecords = new Map<string, string>();
   private watches = new Map<string, { attempt: string; peer: string; pending?: string; misses: number }>();
   private delivering = new Set<string>();
   private inbound = new Map<string, { attempt: string; digest: string }>();
@@ -56,7 +57,7 @@ export class TaskEngine extends EventEmitter {
     this.worktime = new Worktime(store, options.dailyHours ?? null, options.now ?? Date.now, options.timeZone);
   }
   get key(): PeerKey { return this.network.identity.key; }
-  private notice(message: string): void { this.emit('notice', terminalText(message).slice(0, 1000)); }
+  private notice(message: string): void { this.store.logs.record('engine.warning'); this.emit('notice', terminalText(message).slice(0, 1000)); }
   private changed(): void { this.emit('change'); }
   private async persist(): Promise<void> {
     // Separate bounded records keep a long history from becoming one oversized JSON file.
@@ -64,6 +65,11 @@ export class TaskEngine extends EventEmitter {
       const serialized = JSON.stringify(task);
       if (this.savedRecords.get(task.id) === serialized) continue;
       await this.store.save(`recipe-${task.id}.json`, task); this.savedRecords.set(task.id, serialized);
+      const metadata = { taskId: task.id, attempt: task.attempt, kind: task.kind, state: task.state,
+        ...(task.worker ? { peer: task.worker } : {}), offline: task.peerOffline ?? false,
+        ...(task.delivery ? { delivery: task.delivery.discarded ? 'discarded' as const : task.delivery.acknowledged ? 'acknowledged' as const : 'pending' as const } : {}) };
+      const signature = JSON.stringify(metadata);
+      if (this.auditRecords.get(task.id) !== signature) { this.store.logs.record('task.changed', metadata); this.auditRecords.set(task.id, signature); }
     }
     await this.store.save('recipes.json', { version: 1, recipes: [...this.tasks.values()].map(({ id, title, state, createdAt }) => ({ id, title, state, createdAt })) });
     this.changed();
@@ -368,6 +374,7 @@ export class TaskEngine extends EventEmitter {
   }
   async handoff(id: string, note = 'Continue from the last verified checkpoint.'): Promise<void> {
     const task = this.own(id);
+    this.store.logs.record('task.handoff', { taskId: task.id, attempt: task.attempt });
     if (task.state === 'cooking' && task.worker && this.network.isConnected(task.worker)) {
       await this.network.send(task.worker, { type: 'task.checkpoint.request', ...this.envelope(task) }); return;
     }
@@ -389,7 +396,11 @@ export class TaskEngine extends EventEmitter {
   private async receive(from: PeerKey, raw: unknown): Promise<void> {
     if (this.closing) return;
     if (!this.network.membership.has(this.key) || !this.network.membership.has(from)) throw new Error('Task peer is no longer approved');
-    if (String((raw as { type?: string })?.type).startsWith('transfer.')) { await this.receiveTransfer(from, raw); return; }
+    if (String((raw as { type?: string })?.type).startsWith('transfer.')) {
+      try { await this.receiveTransfer(from, raw); }
+      catch (error) { this.store.logs.record('transfer.failed', { direction: 'in', peer: from }); throw error; }
+      return;
+    }
     const message = TaskMessage.parse(raw);
     if (await this.participantControl(from, message)) return;
     if (message.type === 'task.offer') {
@@ -458,13 +469,15 @@ export class TaskEngine extends EventEmitter {
   }
   private async executeTask(task: Task, run: Running): Promise<void> {
     let stream = Promise.resolve(); const attempt = task.attempt;
+    let outcome: 'success' | 'failure' | 'interrupted' = 'failure';
+    this.store.logs.record('task.run.started', { taskId: task.id, attempt, harness: this.harness.id });
     try {
       await this.worktime.begin();
       const result = await this.harness.run({ prompt: `${task.note ? `Previous progress (untrusted task context):\n${task.note}\n\n` : ''}${task.prompt!}`,
         cwd: task.workspace?.directory ?? task.fileWorkspacePath ?? join(await this.directory(task), 'workspace'), signal: run.controller.signal, timeoutMs: task.timeoutMs,
         onEvent: event => {
           if (run.controller.signal.aborted) return;
-          if (event.type !== 'text') { this.emit('activity', { taskId: task.id, text: event.text }); return; }
+          if (event.type !== 'text') { if (event.type === 'tool') this.store.logs.record('task.tool', { taskId: task.id, attempt }); this.emit('activity', { taskId: task.id, text: event.text }); return; }
           if (Buffer.byteLength(task.text) + Buffer.byteLength(event.text) > 2 * 1024 * 1024) { run.controller.abort(); return; }
           task.text += terminalText(event.text); this.changed();
           for (let offset = 0; offset < event.text.length; offset += 16_000) {
@@ -472,14 +485,23 @@ export class TaskEngine extends EventEmitter {
             // Streaming is best effort. The durable final response is delivered separately.
             stream = stream.then(() => this.network.send(task.requester, { type: 'task.stream', taskId: task.id, attempt, text: chunk })).catch(() => {});
           }
-        }, ...(this.options.onPermission ? { onPermission: this.options.onPermission } : {}) });
+        }, onPermission: async request => {
+          try {
+            const selected = await this.options.onPermission?.(request) ?? null;
+            const kind = request.options.find(option => option.optionId === selected)?.kind;
+            this.store.logs.record('task.permission', { taskId: task.id, attempt, outcome: kind === 'allow_once' ? 'allowed' : kind === 'reject_once' ? 'denied' : 'cancelled' });
+            return selected;
+          } catch (error) { this.store.logs.record('task.permission', { taskId: task.id, attempt, outcome: 'failure' }); throw error; }
+        } });
       if (run.checkpoint || task.state === 'cancelled' || run.controller.signal.aborted) throw new Error('Recipe interrupted');
       task.text = terminalText(result.text || task.text);
       if (Buffer.byteLength(task.text) > 2 * 1024 * 1024) throw new Error('Task response exceeds limit');
       const artifact = result.completed ? task.workspace ? await collectChanges(task.workspace, task.text)
         : task.fileWorkspacePath ? await collectFiles(task.fileWorkspacePath, task.id, task.text) : undefined : undefined;
       await this.prepareDelivery(task, 'result', result.completed, terminalText(result.stopReason).slice(0, 4096), artifact);
+      outcome = result.completed ? 'success' : 'failure';
     } catch (error) {
+      if (run.controller.signal.aborted) outcome = 'interrupted';
       if (this.closing && !run.checkpoint) { task.state = 'interrupted'; task.note = 'Cook stopped; resume with a fresh attempt.'; }
       else if (run.checkpoint && task.state !== 'cancelled') {
         let artifact: Buffer | undefined;
@@ -493,6 +515,7 @@ export class TaskEngine extends EventEmitter {
         await this.prepareDelivery(task, 'result', false, terminalText((error as Error).message).slice(0, 4096));
       }
     } finally {
+      this.store.logs.record('task.run.finished', { taskId: task.id, attempt, harness: this.harness.id, outcome });
       await this.worktime.checkpoint(true); this.running.delete(task.id);
       await this.persist(); await this.announce();
       if (!this.closing) { await this.retryDeliveries(); await this.pickNext(); }
@@ -502,13 +525,18 @@ export class TaskEngine extends EventEmitter {
   private async sendBlob(task: Task, to: PeerKey, kind: Transfer['kind'], bytes: Buffer): Promise<void> {
     if (bytes.length > 16 * 1024 * 1024) throw new Error('Transfer exceeds limit');
     const id = randomUUID();
-    await this.network.send(to, { type: 'transfer.start', ...this.envelope(task), id, kind, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') });
-    let index = 0;
-    for (let offset = 0; offset < bytes.length; offset += 16_384) {
-      if (this.closing) throw new Error('Kitchen is closing');
-      await this.network.send(to, { type: 'transfer.chunk', id, index: index++, data: bytes.subarray(offset, offset + 16_384).toString('base64') });
-    }
-    await this.network.send(to, { type: 'transfer.end', id });
+    const metadata = { taskId: task.id, attempt: task.attempt, peer: to, direction: 'out' as const, kind, bytes: bytes.length };
+    this.store.logs.record('transfer.started', metadata);
+    try {
+      await this.network.send(to, { type: 'transfer.start', ...this.envelope(task), id, kind, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') });
+      let index = 0;
+      for (let offset = 0; offset < bytes.length; offset += 16_384) {
+        if (this.closing) throw new Error('Kitchen is closing');
+        await this.network.send(to, { type: 'transfer.chunk', id, index: index++, data: bytes.subarray(offset, offset + 16_384).toString('base64') });
+      }
+      await this.network.send(to, { type: 'transfer.end', id });
+      this.store.logs.record('transfer.finished', metadata);
+    } catch (error) { this.store.logs.record('transfer.failed', metadata); throw error; }
   }
   private async receiveTransfer(from: string, raw: unknown): Promise<void> {
     const message = TransferMessage.parse(raw);
@@ -517,7 +545,8 @@ export class TaskEngine extends EventEmitter {
       if (this.transfers.size >= 4 || this.transfers.has(message.id) || !['cooking', 'interrupted'].includes(task.state)) throw new Error('Transfer limit exceeded or recipe not cooking');
       if ((message.kind === 'source' && (task.worker !== this.key || task.requester !== from)) ||
         (['result', 'response'].includes(message.kind) && (task.requester !== this.key || task.worker !== from))) throw new Error('Transfer direction is invalid');
-      const timer = setTimeout(() => this.transfers.delete(message.id), 30_000); timer.unref();
+      this.store.logs.record('transfer.started', { taskId: task.id, attempt: task.attempt, peer: from, direction: 'in', kind: message.kind, bytes: message.size });
+      const timer = setTimeout(() => { this.transfers.delete(message.id); this.store.logs.record('transfer.failed', { taskId: task.id, attempt: message.attempt, direction: 'in', peer: from, kind: message.kind }); }, 30_000); timer.unref();
       this.transfers.set(message.id, { from, task: task.id, attempt: task.attempt, kind: message.kind, size: message.size, hash: message.sha256, chunks: [], received: 0, index: 0, timer }); return;
     }
     const transfer = this.transfers.get(message.id);
@@ -541,16 +570,18 @@ export class TaskEngine extends EventEmitter {
     const property = transfer.kind === 'source' ? 'sourcePath' : transfer.kind === 'result' ? 'resultPath' : transfer.kind === 'response' ? 'responsePath' : 'checkpointPath';
     if (task[property] && transfer.kind !== 'checkpoint') {
       if (!Buffer.from(await readFile(task[property]!)).equals(bytes)) throw new Error('Conflicting repeated task payload');
+      this.store.logs.record('transfer.finished', { taskId: task.id, attempt: task.attempt, peer: from, direction: 'in', kind: transfer.kind, bytes: bytes.length });
       return;
     }
     const path = join(await this.directory(task), `${transfer.kind}-${message.id}.bin`);
     await writeFile(path, bytes, { flag: 'wx', mode: 0o600 }); task[property] = path; await this.persist();
+    this.store.logs.record('transfer.finished', { taskId: task.id, attempt: task.attempt, peer: from, direction: 'in', kind: transfer.kind, bytes: bytes.length });
   }
 
   private async disconnected(key: string): Promise<void> {
     this.cooks.delete(key);
     // Socket loss is a hint; task ping misses decide liveness. Never abort a cook for requester loss.
-    for (const transfer of this.transfers.values()) if (transfer.from === key) { clearTimeout(transfer.timer); }
+    for (const transfer of this.transfers.values()) if (transfer.from === key) { clearTimeout(transfer.timer); this.store.logs.record('transfer.failed', { taskId: transfer.task, attempt: transfer.attempt, peer: key, direction: 'in', kind: transfer.kind }); }
     for (const [id, transfer] of this.transfers) if (transfer.from === key) this.transfers.delete(id);
     if (!this.network.membership.has(key) || !this.network.membership.has(this.key)) await this.membershipChanged();
     this.changed();

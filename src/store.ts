@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { HistorySchema, InviteSchema } from './membership.js';
 import { loadIdentity, type Identity } from './identity.js';
+import { AuditLog, type LogOptions } from './logging.js';
 
 export const SettingsSchema = z.object({
   version: z.literal(1), name: z.string().trim().min(1).max(48).regex(/^[^\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]+$/),
@@ -38,10 +39,11 @@ export async function atomicJson(path: string, data: unknown): Promise<void> {
 /** One process owns a state directory. Runtime data never belongs in the shared source tree. */
 export class KitchenStore {
   readonly root: string;
+  readonly logs: AuditLog;
   identity!: Identity;
   private lockToken: string | null = null;
   private writes = Promise.resolve();
-  constructor(root: string) { this.root = resolve(root); }
+  constructor(root: string, options: LogOptions = {}) { this.root = resolve(root); this.logs = new AuditLog(join(this.root, 'logs'), options); }
   async open(lock = true): Promise<void> {
     await privateDirectory(this.root);
     this.identity = await loadIdentity(this.root);
@@ -52,7 +54,10 @@ export class KitchenStore {
       try {
         const file = await open(path, 'wx', 0o600);
         try { await file.writeFile(JSON.stringify({ pid: process.pid, token })); } finally { await file.close(); }
-        this.lockToken = token; return;
+        this.lockToken = token;
+        try { await this.logs.open(); this.logs.record('store.open'); }
+        catch (failure) { await rm(path); this.lockToken = null; throw failure; }
+        return;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
         const saved = z.object({ pid: z.number().int().positive(), token: z.string().uuid() }).parse(await readPrivateJson(path));
@@ -85,6 +90,7 @@ export class KitchenStore {
   async close(): Promise<void> {
     await this.writes;
     if (!this.lockToken) return;
+    this.logs.record('store.close'); await this.logs.close();
     const path = join(this.root, 'process.lock');
     const saved = await readPrivateJson(path) as { token?: string };
     if (saved.token === this.lockToken) await rm(path);

@@ -44,9 +44,10 @@ async function main(): Promise<void> {
   let command = first ?? 'start', target = value, cookName = flags.name;
   const stateRoot = flags.state ?? process.env.CODING_KITCHEN_HOME ?? join(process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share'), 'coding-kitchen');
   const store = new KitchenStore(stateRoot);
+  let session: KitchenSession | null = null;
+  store.logs.on('warning', message => { if (!session) console.error(message); });
   const readOnly = ['status', 'invite'].includes(command);
   await store.open(!readOnly);
-  let session: KitchenSession | null = null;
   try {
     let saved = await store.settings();
     if (!saved && command === 'start') {

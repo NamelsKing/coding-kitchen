@@ -15,23 +15,35 @@ export class KitchenSession extends EventEmitter {
   private serial = Promise.resolve();
   constructor(readonly store: KitchenStore, readonly settings: Settings, harness: Harness, options: { network?: NetworkOptions; engine?: EngineOptions } = {}) {
     super();
+    store.logs.on('warning', message => this.emit('notice', message));
     this.membership = new Membership(settings.invite, settings.history, settings.ballots, settings.frozen);
     this.network = new KitchenNetwork(store.identity, this.membership, options.network, () => this.persist());
     this.engine = new TaskEngine(this.network, store, harness, { auto: settings.auto, discloseAllowance: settings.discloseAllowance, dailyHours: settings.dailyHours ?? null, autoReassign: settings.autoReassign ?? false, ...(settings.cookTimeZone ? { timeZone: settings.cookTimeZone } : {}), ...options.engine });
-    this.network.on('join-request', ({ key, name }: { key: string; name: string }) => { if (this.joining.size < 128) this.joining.set(key, name); this.emit('change'); });
-    this.network.on('warning', error => this.emit('notice', error.message));
+    this.network.on('join-request', ({ key, name }: { key: string; name: string }) => { store.logs.record('peer.join', { peer: key }); if (this.joining.size < 128) this.joining.set(key, name); this.emit('change'); });
+    this.network.on('warning', error => { store.logs.record('network.warning'); this.emit('notice', error.message); });
+    this.network.on('audit', data => store.logs.record('network.rejected', data));
+    this.network.on('connected', ({ key, approved }: { key: string; approved: boolean }) => store.logs.record('peer.connected', { peer: key, approved }));
+    this.network.on('disconnected', key => store.logs.record('peer.disconnected', { peer: key }));
     this.engine.on('notice', text => this.emit('notice', text)); this.engine.on('change', () => this.emit('change'));
     this.network.on('control', ({ from, message }: { from: string; message: PublicControl }) => {
-      this.serial = this.serial.then(() => this.governance(from, message)).catch(error => { this.emit('notice', error.message); });
+      this.serial = this.serial.then(() => this.governance(from, message)).catch(error => { store.logs.record('network.rejected', { peer: from }); this.emit('notice', error.message); });
     });
     this.network.on('membership', () => { this.prune(); this.emit('change'); void this.engine.membershipChanged().then(() => this.engine.announce()).catch(error => this.emit('notice', error.message)); });
     this.network.on('connected', () => { if (!this.membership.has(this.store.identity.key)) void this.network.requestAdmission(settings.name).catch(error => this.emit('notice', error.message)); });
   }
+  private savedSettings = '';
+  private savedMembership = '';
   async persist(ballots = this.membership.savedBallots): Promise<void> {
     this.settings.history = this.membership.history; this.settings.ballots = ballots; this.settings.frozen = this.membership.frozen;
     this.settings.dailyHours = this.engine.worktime.limitHours; this.settings.cookTimeZone = this.engine.worktime.timeZone; this.settings.autoReassign = this.engine.autoReassign;
     this.settings.auto = this.engine.auto; this.settings.discloseAllowance = this.engine.discloseAllowance;
     await this.store.saveSettings(this.settings);
+    const safe = { harness: this.settings.harness, auto: this.settings.auto, discloseAllowance: this.settings.discloseAllowance, dailyHours: this.settings.dailyHours ?? null, autoReassign: this.settings.autoReassign ?? false };
+    const value = JSON.stringify(safe);
+    if (this.savedSettings !== value) { this.store.logs.record('settings.changed', safe); this.savedSettings = value; }
+    const membership = { epoch: this.membership.state.epoch, members: this.membership.state.members.length, locked: this.membership.state.locked };
+    const roster = JSON.stringify(membership);
+    if (this.savedMembership !== roster) { this.store.logs.record('membership.changed', membership); this.savedMembership = roster; }
   }
   private prune(): void {
     for (const [id, pending] of this.proposals) if (pending.proposal.body.epoch <= this.membership.state.epoch) this.proposals.delete(id);
@@ -39,6 +51,7 @@ export class KitchenSession extends EventEmitter {
   }
   private saveProposals(): Promise<void> { return this.store.save('proposals.json', [...this.proposals.values()]); }
   async start(): Promise<void> {
+    this.store.logs.record('session.starting', { harness: this.settings.harness });
     const saved = await this.store.read('proposals.json');
     if (saved) for (const pending of z.array(Pending).max(32).parse(saved)) {
       try {
@@ -46,12 +59,14 @@ export class KitchenSession extends EventEmitter {
         pending.votes.forEach(vote => this.membership.checkVote(proposal, vote)); this.proposals.set(digest(proposal), pending);
       } catch { /* Historical/stale proposals do not override verified membership. */ }
     }
-    await this.engine.start(); await this.network.start();
+    try { await this.engine.start(); await this.network.start(); this.store.logs.record('session.started'); }
+    catch (error) { this.store.logs.record('session.failed'); throw error; }
   }
   async propose(action: MembershipAction): Promise<string> {
     const proposal = this.membership.propose(this.store.identity, action), id = digest(proposal);
     if (this.proposals.size >= 32) throw new Error('Too many pending proposals');
     this.proposals.set(id, { proposal, votes: [] }); await this.saveProposals();
+    this.store.logs.record('membership.proposal', { action: action.type });
     await this.network.broadcast({ type: 'governance.proposal', proposal });
     await this.vote(id, true); return id;
   }
@@ -66,6 +81,7 @@ export class KitchenSession extends EventEmitter {
       const proposal = this.membership.checkProposal(message.proposal);
       if (proposal.body.proposer !== from || this.proposals.size >= 32) throw new Error('Invalid or excessive proposal');
       const id = digest(proposal); if (!this.proposals.has(id)) this.proposals.set(id, { proposal, votes: [] });
+      this.store.logs.record('membership.proposal', { action: proposal.body.action.type, peer: from });
       await this.saveProposals(); this.emit('change');
     }
     if (message.type === 'governance.vote') await this.recordVote(message.proposal, message.vote);
@@ -76,7 +92,7 @@ export class KitchenSession extends EventEmitter {
     const pending = this.proposals.get(id) ?? { proposal, votes: [] };
     const previous = pending.votes.find(item => item.key === vote.key);
     if (previous && previous.approve !== vote.approve) throw new Error('Cook sent contradictory membership votes');
-    if (!previous) pending.votes.push(vote);
+    if (!previous) { pending.votes.push(vote); this.store.logs.record('membership.vote', { peer: vote.key, approved: vote.approve, action: proposal.body.action.type }); }
     if (!this.proposals.has(id) && this.proposals.size >= 32) throw new Error('Too many membership proposals');
     this.proposals.set(id, pending); await this.saveProposals();
     const majority = this.membership.state.locked ? Math.floor(this.membership.state.members.length / 2) + 1 : 1;
@@ -90,7 +106,11 @@ export class KitchenSession extends EventEmitter {
     if ([...this.engine.tasks.values()].some(task => task.worker === this.store.identity.key && ['offered', 'cooking'].includes(task.state))) throw new Error('Finish or decline current work before switching harness');
     this.engine.harness = await defaultHarness(id); this.settings.harness = id; await this.persist(); await this.engine.refreshAllowance();
   }
-  async stop(): Promise<void> { await this.engine.stop(); await this.serial; await this.persist(); await this.network.stop(); await this.store.close(); }
+  async stop(): Promise<void> {
+    this.store.logs.record('session.stopping');
+    try { await this.engine.stop(); await this.serial; await this.persist(); await this.network.stop(); this.store.logs.record('session.stopped'); }
+    finally { await this.store.close(); }
+  }
 }
 
 export async function configuredHarness(id: Settings['harness']): Promise<Harness> {

@@ -221,6 +221,28 @@ See [harness setup and truthful allowance support](docs/harnesses.md). Codex has
 a documented idle quota reader; other providers currently show **unknown**.
 Peer-disclosed allowance is self-reported, not an attestation.
 
+## Operational logs
+
+Private JSONL logs live in `logs/` inside your state directory. `/logs` shows
+the location and limits. Defaults are **7 days**, a new file each UTC day or
+after **1 MiB / 10,000 lines**, whichever comes first. A maximum of **14 files
+and 10 MiB total** keeps busy sessions bounded too. Oldest managed files are
+removed on startup, before writes and every minute while idle. Restarting opens
+a new file, so a crash-partial final line is never appended to.
+
+Logs record lifecycle, connections/membership, local command outcomes, task
+state/delivery/recovery, transfer sizes and permission decisions. They omit
+prompts, source, agent responses/reasoning, names/titles, command arguments,
+paths, credentials and raw error messages. Files are `0600` in a `0700` directory
+on POSIX systems. A write failure produces a fixed warning; a burst beyond the
+bounded queue produces an aggregate dropped-event count. Normal shutdown flushes
+accepted events; a crash or disk failure can lose records. Logs are diagnostics,
+not a tamper-proof audit trail.
+
+These limits apply to managed `events-*.jsonl` files only. Task/result artifacts
+and unrelated files have separate lifecycles. Logging does not enable the
+pending OS sandbox or live CLI execution. See [logging API options](docs/api.md#operational-logging).
+
 ## Development and tests
 
 ```sh

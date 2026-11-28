@@ -83,10 +83,11 @@ export class KitchenNetwork extends EventEmitter {
     channel.on('message', (message: unknown) => {
       if (++pendingMessages > 1024) { channel.close(); return; }
       queue = queue.then(() => this.receive(peer, socket, message)).catch(error => {
+        this.emit('audit', { peer: key });
         this.emit('warning', new Error(`Cook ${key.slice(0, 8)}: ${(error as Error).message}`)); channel.close();
       }).finally(() => { pendingMessages--; });
     });
-    channel.on('protocol-error', () => channel.close());
+    channel.on('protocol-error', () => { this.emit('audit', { peer: key }); channel.close(); });
     channel.on('close', () => {
       clearTimeout(timer);
       clearTimeout(admissionTimer);
