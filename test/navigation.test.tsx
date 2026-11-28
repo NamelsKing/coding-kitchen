@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { renderToString } from 'ink';
 import { render } from 'ink-testing-library';
-import { navigate, initialNavigation } from '../src/navigation.js';
+import { editComposer, navigate, initialNavigation } from '../src/navigation.js';
 import { demoView } from '../src/demo.js';
 import { Dashboard, LiveDashboard, PermissionGate } from '../src/ui.js';
 import { KitchenSession } from '../src/session.js';
@@ -42,6 +42,16 @@ test('invites stay masked by default; role tables and settings are explicit', ()
   assert.ok(revealed.includes(view.inviteCode));
   const settings = renderToString(<Dashboard view={view} navigation={{ ...nav, screen: 'settings' }} />, { columns: 112 });
   assert.ok(settings.includes('Share allowance')); assert.ok(settings.includes('Task pickup'));
+});
+test('composer handles Unicode, paste and editing without turning text into commands', () => {
+  let state = { ...initialNavigation(), composing: true };
+  state = editComposer(state, 'a🍳b', { name: 'paste' }).navigation; assert.equal(state.cursor, 3);
+  state = editComposer(state, '', { name: 'left' }).navigation;
+  state = editComposer(state, '', { name: 'backspace' }).navigation; assert.equal(state.input, 'ab');
+  state = editComposer(state, 'e', { name: 'e', ctrl: true }).navigation;
+  const pasted = editComposer(state, 'enter', { name: 'paste' }); assert.equal(pasted.command, undefined); assert.equal(pasted.navigation.input, 'abenter');
+  const oversized = editComposer(state, 'x'.repeat(140_000), { name: 'paste' }); assert.ok(oversized.notice); assert.equal(oversized.navigation.input, 'ab');
+  assert.equal(editComposer(pasted.navigation, '', { name: 'enter' }).command, 'abenter');
 });
 test('settings commands persist real values, while invite commands never put a secret in a notice', async () => {
   const root = await mkdtemp(join(tmpdir(), 'kitchen-settings-')), store = new KitchenStore(root); await store.open();

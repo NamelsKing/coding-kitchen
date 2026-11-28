@@ -1,13 +1,12 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Box, Text, useInput } from 'ink';
-import TextInput from 'ink-text-input';
 import { EventEmitter } from 'node:events';
 import type { RequestPermissionRequest } from '@agentclientprotocol/sdk';
 import { terminalText } from './harness.js';
 import type { KitchenSession } from './session.js';
 import { CHEF_PIXELS, HAT_PIXELS, PixelSprite } from './brand.js';
 import { sessionView, taskRows, type DashboardView } from './view.js';
-import { initialNavigation, navigate, type Navigation } from './navigation.js';
+import { editComposer, initialNavigation, navigate, type Navigation } from './navigation.js';
 import { copyText } from './clipboard.js';
 import { encodeInvite } from './membership.js';
 import type { CommandResult } from './commands.js';
@@ -66,14 +65,16 @@ function Help(): React.JSX.Element {
     <Text>{'\nTab / ← →    switch Outgoing, Incoming, Cooks\n↑ ↓          select a row; the detail follows your selection\nn            write a new task\n/            type a command; Esc leaves the composer\ns / i / ?    Settings / Invite / this help\n\nIncoming: a accept · d decline · c claim available work\nOutgoing: o choose a cook · h request a portable handoff\nCooks: a approve a waiting cook · l prepare /lock\n\n/show ID     select a task by ID\n/apply ID yes   apply after reviewing returned files\n/pr ID yes      commit/push this recipe and open your PR\n/vote ID yes|no   vote on a locked-kitchen proposal\n/cancel ID      cancel your task\n/question       send text-only questions\n/quit           close this instance'}</Text>
   </Box>;
 }
-export function Dashboard({ view, navigation = initialNavigation(), input = '', onInput = () => {}, onSubmit = () => {}, columns = 112, interactive = false }: {
-  view: DashboardView; navigation?: Navigation; input?: string; onInput?(value: string): void; onSubmit?(value: string): void; columns?: number; interactive?: boolean;
+export function Dashboard({ view, navigation = initialNavigation(), input = '', columns = 112, interactive = false }: {
+  view: DashboardView; navigation?: Navigation; input?: string; columns?: number; interactive?: boolean;
 }): React.JSX.Element {
   const nav = navigation, rows = nav.panel === 'cooks' ? [] : taskRows(view, nav.panel);
   const active = view.recipes.find(task => task.id === view.selected) ?? rows[Math.min(nav.rows[nav.panel], Math.max(0, rows.length - 1))];
   const cookPage = visible(view.cooks, nav.rows.cooks, 4);
   const selectedTask = nav.panel === 'cooks' ? null : rows[nav.rows[nav.panel]];
   const chosenCook = view.cooks[nav.rows.cooks];
+  const chars = Array.from(input), caret = Math.min(nav.cursor, chars.length), start = Math.max(0, caret - (columns - 18));
+  const before = chars.slice(start, caret).join('').replaceAll('\n', '↵'), at = (chars[caret] ?? ' ').replaceAll('\n', '↵'), after = chars.slice(caret + 1, start + columns - 12).join('').replaceAll('\n', '↵');
   const cookActions = chosenCook?.pending ? 'a approve selected cook · i Invite' : chosenCook && chosenCook.key !== view.key ? `Enter send a task to ${chosenCook.name} · i Invite` : 'i Invite · l prepare kitchen lock';
   const actions = nav.screen !== 'dashboard' ? 'Esc back · / commands' : nav.panel === 'cooks' ? cookActions : selectedTask?.state === 'offered' && nav.panel === 'incoming' ? 'a accept · d decline' : selectedTask?.state === 'available' ? 'c claim task' : selectedTask?.state === 'done' && nav.panel === 'outgoing' && selectedTask.kind === 'code' ? '/apply ID yes after review · /pr ID yes after local tests' : nav.panel === 'outgoing' ? 'o assign cook · h handoff · / for commands' : '/ for task commands';
   return <Box flexDirection="column" width={columns} paddingX={1}>
@@ -111,7 +112,7 @@ export function Dashboard({ view, navigation = initialNavigation(), input = '', 
     <Text color="cyan" wrap="truncate-end">{actions}</Text>
     <Text dimColor wrap="truncate-end">{view.notice || ' '}</Text>
     <Text dimColor>{nav.composing ? 'COMPOSER · Enter sends · Esc returns to navigation' : '↑↓ select · Tab panels · n new task · Esc back'}   {view.repository ? `Code: ${view.repository}` : 'Text question'}{view.destinationName ? ` → ${view.destinationName}` : ''}</Text>
-    <Box borderStyle="round" borderColor={nav.composing ? 'yellow' : 'gray'} paddingX={1}><Text color="yellow">chef ❯ </Text>{interactive ? <TextInput value={input} focus={nav.composing} onChange={onInput} onSubmit={onSubmit} placeholder="Press n to write a task, / for a command" /> : <Text>{input || 'Press n to write a task, / for a command'}</Text>}</Box>
+    <Box borderStyle="round" borderColor={nav.composing ? 'yellow' : 'gray'} paddingX={1}><Text color="yellow">chef ❯ </Text><Text wrap="truncate-end">{interactive && nav.composing ? <>{before}<Text inverse>{at}</Text>{after}</> : input || 'Press n to write a task, / for a command'}</Text></Box>
   </Box>;
 }
 
@@ -147,6 +148,10 @@ export function LiveDashboard({ session, gate, onCommand }: { session: KitchenSe
     const raw = terminalText(JSON.stringify(gate.current.toolCall, null, 2));
     view.permission = raw.length > 1800 ? `${raw.slice(0, 1800)}\n[Details truncated; /deny if you cannot review this action.]` : raw;
   }
+  // Ink refreshes hook subscriptions after rendering. Fast follow-up keys must read
+  // the current navigation state rather than the previous listener's closure.
+  const navigationRef = useRef(nav), viewRef = useRef(view);
+  useLayoutEffect(() => { navigationRef.current = nav; viewRef.current = view; });
   const submit = (command: string, keepComposer = false): void => {
     setNav(current => ({ ...current, composing: keepComposer, input: '' })); setNotice('Working…');
     void onCommand(command).then(result => {
@@ -167,13 +172,14 @@ export function LiveDashboard({ session, gate, onCommand }: { session: KitchenSe
     }).catch(error => setNotice(terminalText((error as Error).message)));
   };
   useInput((input, key) => {
-    // TextInput owns normal keystrokes while composing; do not overwrite its update with stale state.
-    if (nav.composing && !key.escape && !(key.ctrl && input === 'c')) return;
-    const name = key.upArrow ? 'up' : key.downArrow ? 'down' : key.leftArrow ? 'left' : key.rightArrow ? 'right' : key.tab ? 'tab' : key.escape ? 'escape' : key.return ? 'enter' : input;
-    const result = navigate(nav, { name, ctrl: key.ctrl, shift: key.shift }, view);
+    const current = navigationRef.current;
+    const name = key.upArrow ? 'up' : key.downArrow ? 'down' : key.leftArrow ? 'left' : key.rightArrow ? 'right' : key.home ? 'home' : key.end ? 'end' : key.backspace ? 'backspace' : key.delete ? 'delete' : key.tab ? 'tab' : key.escape ? 'escape' : key.return ? 'enter' : input.length > 1 ? 'paste' : input;
+    const result = current.composing ? editComposer(current, input, { name, ctrl: key.ctrl, shift: key.shift }) : navigate(current, { name, ctrl: key.ctrl, shift: key.shift }, viewRef.current);
+    navigationRef.current = result.navigation;
     setNav(result.navigation); if (result.selected) setSelected(result.selected);
+    if (result.notice) setNotice(result.notice);
     if (result.command) submit(result.command, result.navigation.composing);
     if (result.copyInvite) void copyText(encodeInvite(session.membership.invite)).then(() => setNotice('Private invite copied.')).catch(error => setNotice(error.message));
   });
-  return <Dashboard view={view} navigation={nav} input={nav.input} onInput={input => setNav(current => ({ ...current, input }))} onSubmit={submit} columns={Math.max(76, Math.min(132, process.stdout.columns || 112))} interactive />;
+  return <Dashboard view={view} navigation={nav} input={nav.input} columns={Math.max(76, Math.min(132, process.stdout.columns || 112))} interactive />;
 }
