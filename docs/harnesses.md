@@ -1,73 +1,122 @@
-# Harnesses and allowances
+# Runtime and harness setup
 
-**Live execution is disabled pending a verified isolation/authentication backend.**
-Cook-owned project rules are implemented; a grant does not enable execution.
-Adapter support below does not establish sandbox
-coverage. A default `AcpHarness` has `executionReady === false` and refuses to
-launch. No task prompt or unsafe CLI flag can enable it.
+Execution starts disabled. Kitchen membership, project grants, a working directory
+and a system prompt do not enable a CLI. A cook needs a verified runtime, its own
+separate container login, a project/requester grant and local task acceptance
+(unless that cook explicitly enabled automatic pickup).
 
-Each cook uses its own local executable and sign-in. Coding Kitchen sends tasks,
-not login credentials. An accepting cook runs the task through ACP v1 in a new
-workspace/session. Install and sign in to the chosen CLI yourself first.
+## Local container
 
-- **Codex:** `codex` on PATH, through the bundled `@agentclientprotocol/codex-acp`
-  bridge. Starts in `workspace-write` mode. Idle quota comes from the documented
-  local app-server `account/rateLimits/read` request. Primary/secondary windows,
-  reset times and named limit buckets are supported. Reported account credit
-  balance is available through `/usage`; credits are never invented as a
-  percentage or shared with peers. No model turn is needed for this read.
-- **Claude Code:** `claude` on PATH, through the bundled
-  `@agentclientprotocol/claude-agent-acp` bridge. Weekly allowance is **unknown**;
-  no reliable idle allowance reader is implemented. A sign-in error stays an
-  error, rather than a successful empty answer.
-- **Cursor:** `agent acp` (or `cursor-agent acp`) on PATH. Allowance is **unknown**.
-- **Pi:** install Pi and its [pi-acp bridge](https://github.com/svkozak/pi-acp),
-  then put `pi-acp` on PATH. Allowance is **unknown**. Pi also needs the
-  whole-process isolation backend; a workspace directory does not provide it.
+Install a Docker-compatible engine yourself, using Linux containers. npm installs
+application dependencies, not a container engine. On macOS, an existing engine
+such as Docker Desktop or OrbStack can be used. The current confinement evidence
+is from macOS/Apple Silicon; Linux/Windows behavior is not claimed as tested.
 
-The shared adapter handles answer streaming, local one-time tool decisions,
-finite timeouts and cancellation. Reasoning chunks and auth/config messages are
-not forwarded to the requester. This application does not grant client
-filesystem/terminal ACP capabilities, enable dangerous CLI flags, or install
-durable tool approvals. These capability flags do not constrain a CLI’s own native tools. The
-mandatory isolation backend must confine the whole adapter/CLI process and its
-descendants, not just client-provided tools. No production backend has been
-validated yet; live execution remains disabled.
+After `npm ci` and `npm run build`:
 
-Acceptance is manual by default. `/auto on` permits automatic task acceptance;
-tool decisions still require the cook's local approval. Headless mode denies
-permission requests. With the TUI open, `/allow` chooses **allow once**, `/deny`
-rejects, and an unanswered prompt times out after 60 seconds.
+```sh
+node dist/cli.js runtime setup
+node dist/cli.js runtime login codex
+node dist/cli.js runtime status
+node dist/cli.js start
+```
 
-Allowance disclosure defaults off. When enabled, peers receive only a remaining
-percentage, source and timestamp. Scheduling prefers the greatest disclosed
-remaining allowance, randomizes ties, and falls back to available cooks whose
-allowance is unknown. Unknown/hidden is never treated as zero. A percentage
-snapshot is not a promise that a provider will accept the next task.
+Setup builds only `runtime/`, with a digest-pinned base image and locked CLI/bridge
+packages. It performs synthetic filesystem, identity, resource, egress, native
+protocol, logging and watchdog probes. No provider login or model request occurs.
+Readiness binds the image ID, runtime-code fingerprint, engine version and host
+platform. A change invalidates readiness; rebuild and rerun setup.
 
-Presence refreshes every 30 seconds and expires after 90 seconds. Active tasks
-also use private ping/pong with a three-miss threshold. `/hours` controls a
-separate persisted daily runtime budget; it defaults to unlimited and never
-interrupts an already running task. `/recovery` is the requester’s separate
-manual/automatic reassignment preference. Durable results are retried until
-acknowledged when the requester returns. Allowance reads
-refresh every three minutes. A task defaults to 15 minutes and cannot exceed one
-hour. There is no background polling when the kitchen is closed.
+Run login yourself in a real terminal. Native device/browser authentication occurs
+inside the container. The app does not capture its codes, extract host credentials
+or mount the normal home/keychain. Only the dedicated provider credential file is
+preserved in a root-only named Docker volume tied to the local kitchen identity.
+Fresh job homes are ephemeral; hooks, settings, caches and transcripts are not
+copied back. Authentication and provider model/tool tests remain distinct from
+synthetic confinement checks. A CLI must be able to use its own dedicated login;
+this is not a claim that a compromised CLI cannot read that login. Docker and its
+administrator are trusted.
 
-## Testing boundaries
+Each task uses UID 1000 with no effective capabilities. The immutable supervisor
+has only the capabilities needed to own copies and stop task processes. Limits:
+2 CPUs, 1 GiB RAM with no extra swap, 128 processes, 256 MiB workspace, 128 MiB
+home, 64 MiB temp and 16 MiB private runtime data. Root is read-only, privilege
+growth is disabled and Docker's default seccomp remains enabled. No host folders,
+Docker/SSH sockets, host PID/network namespace or published ports are used.
+A guest watchdog ends the container even if the host app disappears. Normal tasks
+last at most one hour, plus a bounded collection window.
 
-`npm test` mocks ACP sessions, including permission denial, refusal, timeout and
-stream filtering. Network tests use a local Holepunch DHT testnet and mocked
-harnesses. Live tests remain gated on OS isolation. Once that backend is verified, they
-are separate, opt-in and consume the selected CLI account's
-normal allowance. No CI job logs in or calls a model.
+Input/output is copied through bounded JSON, not host mounts or remote tar
+extraction. Collection stops all task-user processes, including detached children,
+then checks paths, file types, hardlinks, symlinks, nesting, entry count and byte
+limits. Git metadata used for collection is outside the editable tree, with clean
+configuration and no hooks/external filters. Received diffs are rebuilt from the
+verified file map. A rejected export cannot become a successful task result.
+Ignored build output is not exported; special files/links anywhere outside `.git`
+still reject collection. Keep workspaces small (at most 4,096 filesystem entries,
+512 exported files, 4 MiB/file and 16 MiB total exported data).
 
-`npm run test:live -- --allow-live codex` performs a bounded text-only check.
-Supported choices are `codex`, `claude`, `cursor` and `pi`; a missing executable
-or sign-in is a failure, not a skipped success. Installation of a CLI/bridge does
-not establish that its account is signed in.
+Network uses an isolated internal bridge plus a separate, non-forwarding CONNECT
+proxy. Tasks have no direct internet/LAN/metadata route or external DNS. The proxy
+accepts exact provider hostnames on port 443, rejects non-public IPv4 results and
+pins the checked address. IPv6 destinations, arbitrary dependencies and additional
+services are unavailable. CONNECT tunnels remain opaque TLS; this is not a general
+application-layer data-loss prevention system. DNS/connect failures fail closed.
+Docker logging is disabled; CLI scratch logs vanish with the bounded job home.
+Operational app logs remain content-free and rotate as described in the README.
 
-References: [ACP](https://agentclientprotocol.com/),
-[Codex app-server](https://developers.openai.com/codex/app-server),
-[Claude headless](https://code.claude.com/docs/en/headless),
-[Cursor ACP](https://cursor.com/docs/cli/acp).
+## Provider status
+
+- **Codex:** first container profile. Pinned CLI and ACP bridge, fresh session,
+  fixed cook-owned instructions, untrusted project/handoff data, hooks/plugins/
+  apps/browser/computer-use integrations disabled. The native app-server uses
+  documented `externalSandbox` for turns: Docker supplies the actual boundary,
+  without weakening the container or adding dangerous CLI flags. Local human
+  approvals remain enabled; only one-time ACP decisions are accepted. Setup
+  verifies native command execution and ACP initialization without a model.
+  Authenticated model/tool coverage requires the separate opt-in live check.
+- **Claude Code:** installed in the image for separate native login, but execution
+  is blocked. Its bridge reads project settings before native startup; the strict
+  native wrapper alone does not prove customization isolation. No unsafe fallback.
+- **Cursor / Pi:** blocked pending pinned, isolated adapter verification. A host
+  executable or bridge installation never enables them automatically.
+
+Container account allowance is **unknown**. The host Codex rate-limit reader is
+still an API helper, but its values are not assigned to a different container
+account. Unknown is not zero or unlimited. `/hours` remains an independent daily
+runtime budget. Tasks use 15-minute defaults and a finite one-hour maximum.
+
+## Cloud preference
+
+`runtime mode cloud-preferred` is the default. `cloud-only` refuses local execution;
+`container` requires the local verified profile. No cloud job is submitted by this
+version. Official Codex cloud commands support submission/status/list/diff, but do
+not provide this application's full committed-snapshot, streamed/final answer,
+independent-file and remote-cancellation contract. Claude's documented cloud CLI
+also lacks the complete lifecycle. Killing a local submit process is not cloud
+cancellation. There is no private website API or host-controller fallback.
+
+Written project/system rules are an extra layer, never the OS boundary. The app
+frames remote prompts, source instructions and portable handoffs as untrusted
+data. They cannot change cook policy, runtime configuration or persistent grants.
+
+## Verification
+
+```sh
+npm run check
+npm test
+npm run test:network
+KITCHEN_RUNTIME_TESTS=1 KITCHEN_RUNTIME_IMAGE=sha256:YOUR_VERIFIED_IMAGE npm run test:runtime
+npm run test:live -- --allow-live codex
+```
+
+CI uses mocked harnesses and an encrypted loopback DHT testnet; it never signs in
+or calls a model. Runtime tests are opt-in and use synthetic files/processes. Live
+checks require the separately authenticated profile and consume its allowance;
+missing authentication, refusal and timeout fail rather than becoming empty
+success. The historical showcase recorder remains blocked pending its migration.
+
+References: [Codex external-sandbox protocol](https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/src/protocol/v2/permissions.rs),
+[Codex cloud commands](https://github.com/openai/codex/blob/main/codex-rs/cloud-tasks/src/cli.rs),
+[Claude cloud behavior](https://code.claude.com/docs/en/claude-code-on-the-web),
+[ACP](https://agentclientprotocol.com/).

@@ -13,6 +13,7 @@ export const SettingsSchema = z.object({
   auto: z.boolean(), discloseAllowance: z.boolean(),
   dailyHours: z.number().min(0).max(24).nullable().optional(), autoReassign: z.boolean().optional(), cookTimeZone: z.string().max(100).optional(),
   projectPolicy: ProjectPolicySchema.optional(),
+  execution: z.enum(['cloud-preferred', 'cloud-only', 'container']).optional(),
   invite: InviteSchema, history: HistorySchema,
   ballots: z.record(z.string(), z.string().regex(/^[a-f0-9]{64}$/)), frozen: z.boolean(),
 }).strict();

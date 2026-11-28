@@ -1,3 +1,4 @@
+import { writeFileSync } from 'node:fs';
 let input = '', permissions = new Map();
 const send = value => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...value }) + '\n');
 const update = (kind, text) => send({ method: 'session/update', params: { sessionId: 'test-session', update: { sessionUpdate: kind, content: { type: 'text', text } } } });
@@ -21,6 +22,9 @@ process.stdin.on('data', chunk => {
     else if (message.method === 'session/new') send({ id: message.id, result: { sessionId: 'test-session' } });
     else if (message.method === 'session/prompt') {
       const text = message.params.prompt[0].text;
+      if (text === 'write-file' || text === 'write-then-hang') writeFileSync('actual.txt','synthetic ACP result');
+      if (text === 'write-then-hang') continue;
+      if (text === 'diagnostic-error') { process.stderr.write('SYNTHETIC_PRIVATE_DIAGNOSTIC'); process.exitCode = 1; setImmediate(() => process.exit(1)); continue; }
       if (text === 'hang') continue;
       if (text === 'permission') {
         permissions.set('permission-1', message.id);

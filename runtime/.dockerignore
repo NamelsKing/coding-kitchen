@@ -1,0 +1,10 @@
+**
+!Dockerfile
+!package.json
+!package-lock.json
+!controller.mjs
+!proxy.mjs
+!scope.txt
+!claude-restricted
+!codex-contained.mjs
+!native-probe.mjs

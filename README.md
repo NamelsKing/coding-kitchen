@@ -10,13 +10,16 @@
 You're out of agent allowance. A teammate still has plenty. Pass them a recipe.
 
 Coding Kitchen is a terminal app for small, trusted development teams to delegate
-coding tasks through their own local **Codex, Claude Code, Cursor or Pi** CLI.
+coding tasks through their own coding CLI accounts.
 The accepting teammate runs the task; you receive the streamed answer and, for
 code, a verified change archive to review and test locally.
 
-**Early alpha. Live CLI execution is currently disabled** until an OS-enforced
-sandbox and cook-owned project policy are implemented and verified. Peer, result
-and recovery flows can be tested with fake harnesses.
+**Early alpha. Execution is denied by default.** The first local runtime profile
+is Codex in a hardened Docker container with a separate login. Each cook must
+verify the runtime and approve requester/project permissions before accepting work.
+Claude, Cursor and Pi remain blocked pending their isolation checks. Cloud is
+preferred, but the documented cloud CLIs lack the complete result, artifact and
+cancellation contract needed here; cloud-only mode fails closed.
 
 No account sharing, hosted task server or shared GitHub credentials.
 This delegates work to a teammate's CLI; it does not move credits between accounts.
@@ -31,8 +34,11 @@ recording predates the mandatory live-execution gate above.
 
 ## Run
 
-Requires Node **22.20+**, npm, Git and a supported CLI already installed and signed
-in on each cook's machine. Initial platform support: macOS and Linux.
+Requires Node **22.20+**, npm and Git. Local execution also needs an installed,
+running Docker-compatible engine using Linux containers. npm cannot install that
+engine. The image pins its own CLIs; your host CLI login is never mounted.
+Container confinement has been exercised on macOS/Apple Silicon. Other hosts must
+pass setup probes and still need platform validation.
 
 ```sh
 git clone https://github.com/NamelsKing/coding-kitchen.git
@@ -46,19 +52,30 @@ Create a kitchen, then start it:
 
 ```sh
 node dist/cli.js create "Small Team" --name Alex --harness codex
+node dist/cli.js runtime setup
+node dist/cli.js runtime login codex
 node dist/cli.js start
 ```
 
 Share the printed **private invite** with your team. On another machine:
 
 ```sh
-node dist/cli.js join 'CK1.…' --name Sam --harness claude
+node dist/cli.js join 'CK1.…' --name Sam --harness codex
 node dist/cli.js start
 ```
 
 Starting without a saved kitchen offers create/join interactively. `npm link`
 optionally makes the same commands available as `kitchen`. This package has not
 been published to npm; there is no `npx` install or automatic publishing workflow.
+
+Run `runtime login` yourself in an interactive terminal: sign-in stays in a
+dedicated container and login codes are not captured by the app. Setup checks
+synthetic filesystem, identity, network, resource, logging, native protocol and
+watchdog probes; it never calls a model. Engine/image/runtime changes invalidate
+readiness. `runtime status` explains the current gate. Choose policy with
+`runtime mode cloud-only|cloud-preferred|container`. Cloud-preferred selects a
+ready container before submission; it never retries an uncertain cloud job locally.
+See [runtime setup and limits](docs/harnesses.md).
 
 ## Cook together
 
@@ -218,7 +235,7 @@ The label stays in the private offer, outside shared status fanout.
 Local revocation stops affected work, suppresses later input/output and notifies
 the requester. It cannot erase bytes already received. Rules persist locally and
 cannot be changed by a peer or task. **A grant never enables unsandboxed execution**;
-the isolation/authentication backend remains required work.
+the runtime must independently pass setup and have a dedicated authenticated profile.
 
 ## Privacy and trust
 
@@ -236,19 +253,24 @@ the isolation/authentication backend remains required work.
   under `$XDG_DATA_HOME/coding-kitchen` or `~/.local/share/coding-kitchen`.
   `--state PATH` / `CODING_KITCHEN_HOME` override this location. One process and
   one active kitchen per state directory. Keep that directory private.
-- A task folder, system prompt and CLI permission dialog are **not** an OS
-  sandbox. Production ACP launch is currently blocked without a trusted local
-  isolation backend. Cook-owned project rules are implemented above; verified
-  execution/auth isolation and extensive adversarial verification remain required
-  before live execution or release. Revocation cannot erase plaintext a teammate
-  already received.
+- Tasks run as an unprivileged user in a read-only container, without host folders,
+  a normal home, Docker socket or SSH-agent mount. Work/home/tmp storage, CPU,
+  memory, process count and lifetime are bounded. Output is copied after guest
+  processes stop; links and special files are rejected. Received code diffs are
+  rebuilt from verified files using Git metadata outside the task tree. Project
+  and global Git hooks/filters are not executed during collection.
+- System instructions and permission dialogs add restrictions; the container is
+  the isolation boundary. Task/handoff text cannot change local policy. The
+  dedicated login is available to its own CLI inside the container; this does not
+  hide that CLI's own login from a compromised CLI. Docker and its administrator
+  remain trusted. Revocation cannot erase data already received.
 - Governance is deliberately simple: one durable ballot per epoch. Split votes
   or an absent majority can stall membership changes; conflicting valid
   certificates freeze governance. There is no automatic quorum reduction or
   claim of Byzantine consensus. Don't experiment with membership on a critical team.
 
-See [harness setup and truthful allowance support](docs/harnesses.md). Codex has
-a documented idle quota reader; other providers currently show **unknown**.
+See [harness setup and truthful allowance support](docs/harnesses.md). Container
+account allowance stays **unknown**; host-account quotas are not reused.
 Peer-disclosed allowance is self-reported, not an attestation.
 
 ## Operational logs
@@ -270,8 +292,9 @@ accepted events; a crash or disk failure can lose records. Logs are diagnostics,
 not a tamper-proof audit trail.
 
 These limits apply to managed `events-*.jsonl` files only. Task/result artifacts
-and unrelated files have separate lifecycles. Logging does not enable the
-pending OS sandbox or live CLI execution. See [logging API options](docs/api.md#operational-logging).
+and unrelated files have separate lifecycles. Docker transcript logging is disabled.
+Native scratch logs disappear with the bounded ephemeral home; only dedicated
+profile credentials persist. See [logging API options](docs/api.md#operational-logging).
 
 ## Development and tests
 
@@ -279,22 +302,24 @@ pending OS sandbox or live CLI execution. See [logging API options](docs/api.md#
 npm run check
 npm test
 npm run test:network
+npm run test:runtime                # opt-in; see runtime docs
 npm run dev -- demo                 # labeled UI test fixture; no network/model
 npm run test:live -- --allow-live codex
-npm run test:live:recipe -- --allow-live  # one real Codex code task, synthetic source
+npm run test:live:recipe -- --allow-live  # historical runner; remains gated
 ```
 
 CI runs deterministic mocks and a loopback Holepunch testnet. It never calls a
-model. Live checks are opt-in and use your existing local CLI account. Missing
-CLI/sign-in and refusal are reported as failures. No keys or login tokens are
+model. Real runtime probes use synthetic inputs. Provider checks are separately
+opt-in and require the dedicated container profile. Missing runtime/sign-in and
+refusal are failures. No keys or login tokens are
 copied to another cook. See the [TypeScript API](docs/api.md).
 
 `npm run demo:frames` renders labeled UI fixtures for development. They are
-separate from the live showcase. `npm run demo:live -- --allow-live` starts three
-independent local cooks and runs two bounded Codex tasks with synthetic source.
-It records invitation/admission, configuration, task acceptance and verified
-results under a private `.local/showcase-…` directory. All cooks use the existing
-local CLI account; no credentials are transferred. Invite secrets stay masked.
+separate from the historical live showcase. `npm run demo:live -- --allow-live`
+remains blocked until that recorder is updated for the isolated runtime. The
+earlier capture used three local cooks, two real Codex tasks and synthetic source.
+It recorded invitation/admission, configuration and results in private
+`.local/showcase-…` storage. Invite secrets stay masked.
 
 MIT licensed.
 

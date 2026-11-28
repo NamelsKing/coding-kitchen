@@ -18,7 +18,17 @@
     "dist",
     "README.md",
     "LICENSE",
-    "docs"
+    "docs",
+    "runtime/Dockerfile",
+    "runtime/.dockerignore",
+    "runtime/package.json",
+    "runtime/package-lock.json",
+    "runtime/controller.mjs",
+    "runtime/proxy.mjs",
+    "runtime/scope.txt",
+    "runtime/claude-restricted",
+    "runtime/codex-contained.mjs",
+    "runtime/native-probe.mjs"
   ],
   "engines": {
     "node": ">=22.20.0"
@@ -28,6 +38,7 @@
     "check": "tsc --noEmit",
     "test": "node --import tsx --test test/*.test.ts test/*.test.tsx",
     "test:network": "node --import tsx --test test/network/*.test.ts",
+    "test:runtime": "node --import tsx --test test/runtime/*.test.ts",
     "test:live": "node --import tsx scripts/live-check.ts",
     "test:live:recipe": "node --import tsx scripts/live-recipe.ts",
     "demo:frames": "FORCE_COLOR=1 node --import tsx scripts/render-demo.tsx",

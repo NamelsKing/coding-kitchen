@@ -12,6 +12,8 @@ import { Dashboard, LiveDashboard, PermissionGate } from './ui.js';
 import { demoView } from './demo.js';
 import { commandHandler } from './commands.js';
 import { terminalText } from './harness.js';
+import { runtimeReady, setupImage, isolatedLogin, RuntimeProfile, CLOUD_LIMIT } from './container-runtime.js';
+import { verifyRuntimeImage } from './runtime-check.js';
 
 const HELP = `Coding Kitchen — private P2P tasks for your team's own coding CLIs
 
@@ -20,6 +22,10 @@ const HELP = `Coding Kitchen — private P2P tasks for your team's own coding CL
   kitchen start                  Open the kitchen dashboard
   kitchen status                 Read local kitchen/recipe status
   kitchen invite                 Print your private team invite
+  kitchen runtime setup          Build and prove the local container boundary
+  kitchen runtime login codex     Separate native sign-in inside the container
+  kitchen runtime status         Report runtime and cloud adapter capability
+  kitchen runtime mode MODE      cloud-preferred (default), cloud-only, container
   kitchen demo [--snapshot] [--served]   Mock dashboard; no network/model
 
   --state PATH   Separate identity/config directory (default: user data directory)
@@ -46,10 +52,34 @@ async function main(): Promise<void> {
   const store = new KitchenStore(stateRoot);
   let session: KitchenSession | null = null;
   store.logs.on('warning', message => { if (!session) console.error(message); });
-  const readOnly = ['status', 'invite'].includes(command);
+  const readOnly = ['status', 'invite'].includes(command) || command==='runtime' && target==='status';
   await store.open(!readOnly);
   try {
     let saved = await store.settings();
+    if (command === 'runtime') {
+      if (target === 'setup') {
+        console.log('Building the isolated image and running synthetic confinement probes; no provider sign-in or model task.');
+        const image = await setupImage(); const proof = await verifyRuntimeImage(image.image, image.fingerprint);
+        await store.save('runtime.json', proof); console.log('Runtime verified. Run kitchen runtime login codex for a separate container login.'); return;
+      }
+      if (target === 'status') {
+        try { const proof = await runtimeReady(await store.read('runtime.json')); console.log(JSON.stringify({ image: proof.image, verifiedAt: proof.verifiedAt, authenticated: proof.authenticated, mode: saved?.execution ?? 'cloud-preferred' }, null, 2)); }
+        catch { console.log('Container runtime is not ready. Run kitchen runtime setup.'); }
+        console.log(CLOUD_LIMIT); return;
+      }
+      if (target === 'login') {
+        const profile = RuntimeProfile.parse(parsed.positionals[2]);
+        const proof = await runtimeReady(await store.read('runtime.json'));
+        await isolatedLogin(proof, store.identity.key, profile);
+        proof.authenticated[profile] = true; await store.save('runtime.json', proof); console.log(`Separate ${profile} login verified. Normal host login was not mounted.`); return;
+      }
+      if (target === 'mode') {
+        const mode = parsed.positionals[2];
+        if (!saved || !['cloud-preferred', 'cloud-only', 'container'].includes(mode ?? '')) throw new Error('Create/join a kitchen and select cloud-preferred, cloud-only or container');
+        saved.execution = mode as Settings['execution']; await store.saveSettings(saved); console.log(`Execution mode: ${mode}. ${mode === 'cloud-only' ? CLOUD_LIMIT : 'Only a verified, separately authenticated container can execute locally.'}`); return;
+      }
+      throw new Error('Use kitchen runtime setup|status|login codex|mode MODE');
+    }
     if (!saved && command === 'start') {
       if (!process.stdin.isTTY) { console.log(HELP); return; }
       const input = createInterface({ input: process.stdin, output: process.stdout });
@@ -85,7 +115,7 @@ async function main(): Promise<void> {
     if (command !== 'start') throw new Error('Unknown command. Use --help.');
     if (!process.stdin.isTTY && !flags.headless) throw new Error('Interactive start needs a terminal. Use --headless for an unattended process.');
     const gate = new PermissionGate();
-    session = new KitchenSession(store, saved, await configuredHarness(saved.harness), { engine: flags.headless ? {} : { onPermission: request => gate.ask(request) } });
+    session = new KitchenSession(store, saved, await configuredHarness(saved.harness, store, saved.execution), { engine: flags.headless ? {} : { onPermission: request => gate.ask(request) } });
     const running = session;
     let resolveQuit!: () => void;
     const ended = new Promise<void>(resolve => { resolveQuit = resolve; });

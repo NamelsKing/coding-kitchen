@@ -4,7 +4,8 @@ import { digest, type PeerKey } from './identity.js';
 import { Membership, ProposalSchema, VoteSchema, type Proposal, type Vote, type MembershipAction } from './membership.js';
 import { KitchenNetwork, type NetworkOptions, type PublicControl } from './network.js';
 import { KitchenStore, type Settings } from './store.js';
-import { defaultHarness, unknownAllowance, type Harness } from './harness.js';
+import { AcpHarness, unknownAllowance, type Harness } from './harness.js';
+import { ContainerJob, RuntimeProfile, runtimeReady, authVolume, CLOUD_LIMIT, isolatedCommand } from './container-runtime.js';
 import { TaskEngine, type EngineOptions } from './engine.js';
 import { ProjectPolicySchema, denyAllProjects, type ProjectPolicy } from './project-policy.js';
 
@@ -110,7 +111,7 @@ export class KitchenSession extends EventEmitter {
   }
   async setHarness(id: Settings['harness']): Promise<void> {
     if ([...this.engine.tasks.values()].some(task => task.worker === this.store.identity.key && ['offered', 'cooking'].includes(task.state))) throw new Error('Finish or decline current work before switching harness');
-    this.engine.harness = await defaultHarness(id); this.settings.harness = id; await this.persist(); await this.engine.refreshAllowance();
+    this.engine.harness = await configuredHarness(id, this.store, this.settings.execution); this.settings.harness = id; await this.persist(); await this.engine.refreshAllowance();
   }
   setProjectPolicy(policy: ProjectPolicy): Promise<void> {
     const value = ProjectPolicySchema.parse(policy);
@@ -128,10 +129,22 @@ export class KitchenSession extends EventEmitter {
   }
 }
 
-export async function configuredHarness(id: Settings['harness']): Promise<Harness> {
-  try { return await defaultHarness(id); }
+export async function configuredHarness(id: Settings['harness'], store?: KitchenStore, mode: Settings['execution'] = 'cloud-preferred'): Promise<Harness> {
+  try {
+    if (mode === 'cloud-only') throw new Error(CLOUD_LIMIT);
+    if (!store) throw new Error('Execution disabled: configure and verify the isolated runtime first');
+    const profile = RuntimeProfile.safeParse(id);
+    if (!profile.success) throw new Error(`${id} remains blocked pending a verified container adapter`);
+    const state = await runtimeReady(await store.read('runtime.json'));
+    if (!state.authenticated[profile.data]) throw new Error(`Run kitchen runtime login ${id} in your terminal for its separate container account`);
+    // Claude's bridge reads project settings before native startup. Keep it blocked
+    // until that additional path has a verified strict-source configuration.
+    if (id === 'claude') throw new Error('Claude container adapter remains blocked pending bridge customization isolation tests');
+    return new AcpHarness(id, isolatedCommand(profile.data), async () => unknownAllowance('Container account allowance is unknown; host account quotas are not reused.'),
+      (_command, workspace, timeoutMs, signal) => new ContainerJob(state.image, Math.min(3900, Math.ceil(timeoutMs / 1000) + 45), profile.data, authVolume(store.identity.key, profile.data)).launch(workspace, timeoutMs, signal));
+  }
   catch (error) {
     const message = (error as Error).message;
-    return { id, executionReady: false, async allowance() { return unknownAllowance(message); }, async run() { throw new Error(message); } };
+    return { id, executionReady: false, executionNote: message, async allowance() { return unknownAllowance(message); }, async run() { throw new Error(message); } };
   }
 }

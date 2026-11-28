@@ -11,10 +11,11 @@ import { privateDirectory } from './store.js';
 import { type Harness, type Allowance, unknownAllowance, remainingPercent, terminalText } from './harness.js';
 import type { Presence, PublicControl, SharedStatus } from './network.js';
 import { TaskSchema, TaskMessage, TransferMessage, type Task } from './tasks.js';
-import { sourceSnapshot, createWorkspace, collectChanges, type TaskWorkspace } from './workspace.js';
+import { sourceSnapshot, createWorkspace, collectChanges, canonicalCodeArtifact, type TaskWorkspace } from './workspace.js';
 import { readArtifact, stageArtifact } from './artifacts.js';
 import { collectFiles, createFilesWorkspace, readFilesArtifact, stageFiles } from './files.js';
 import { Worktime } from './worktime.js';
+import { scopedTask } from './task-context.js';
 import { ProjectIdSchema, ProjectPolicySchema, denyAllProjects, hasProjectGrants, projectAllowed, type ProjectPolicy } from './project-policy.js';
 
 export interface TaskNetwork extends EventEmitter {
@@ -329,6 +330,16 @@ export class TaskEngine extends EventEmitter {
     if (completed && task.kind !== 'question' && !artifact) throw new Error('Completed file/code task requires an artifact');
     const kind = message.type === 'task.result' ? 'result' : 'checkpoint';
     if (this.deliveryHash(task, kind, completed, message.note, response, artifact) !== message.digest) throw new Error('Result delivery digest mismatch');
+    let verifiedCode: Awaited<ReturnType<typeof readArtifact>> | undefined;
+    if (artifact && task.kind === 'code') {
+      if (!task.sourcePath) throw new Error('Code result has no original source snapshot');
+      const received = await readArtifact(artifact, { taskId: task.id, baseCommit: task.baseCommit! });
+      const canonical = await canonicalCodeArtifact(await readFile(task.sourcePath), received, await this.directory(task));
+      const path = join(await this.directory(task), `verified-${kind}-${randomUUID()}.tar`);
+      await writeFile(path, canonical, { flag: 'wx', mode: 0o600 });
+      if (kind === 'checkpoint') task.checkpointPath = path; else task.resultPath = path;
+      verifiedCode = await readArtifact(canonical, { taskId: task.id, baseCommit: task.baseCommit! });
+    }
     task.text = terminalText(z.string().max(2 * 1024 * 1024).parse(JSON.parse(response.toString('utf8'))));
     if (Buffer.byteLength(task.text) > 2 * 1024 * 1024) throw new Error('Response exceeds limit');
     if (artifact && kind === 'result') {
@@ -337,7 +348,7 @@ export class TaskEngine extends EventEmitter {
         const verified = await readFilesArtifact(artifact, task.id); await stageFiles(verified, stage);
         task.resultInfo = `Files tar · ${verified.manifest.files.length} files\n${verified.manifest.files.map(f => `${f.path} · ${f.size} bytes`).join('\n')}`.slice(0, 60_000);
       } else {
-        const verified = await readArtifact(artifact, { taskId: task.id, baseCommit: task.baseCommit! }); await stageArtifact(verified, stage);
+        const verified = verifiedCode!; await stageArtifact(verified, stage);
         task.resultInfo = `Git diff · ${verified.manifest.files.length} added/changed, ${verified.manifest.deleted.length} deleted\n${terminalText(verified.patch.subarray(0, 28_000).toString('utf8'))}${verified.patch.length > 28_000 ? '\n[Preview truncated; export the full patch.]' : ''}`;
       }
       task.stagedPath = stage;
@@ -401,7 +412,7 @@ export class TaskEngine extends EventEmitter {
     const task = this.tasks.get(id);
     if (!task || task.worker !== this.key || task.state !== 'offered' || this.running.size || [...this.tasks.values()].some(t => t.worker === this.key && t.state === 'cooking')) throw new Error('No available offered recipe, or this cook is busy');
     if (!this.permits(task)) { await this.denyTask(task); throw new Error('Local cook project policy does not permit this task'); }
-    if (this.harness.executionReady === false) throw new Error('Execution disabled: OS isolation and cook project policy are required');
+    if (this.harness.executionReady === false) throw new Error(this.harness.executionNote ?? 'Execution disabled: OS isolation and cook project policy are required');
     if (!this.worktime.snapshot().available) throw new Error('Daily cook-hour budget is exhausted');
     task.state = 'cooking'; await this.persist(); await this.announce();
     if (!this.permits(task) || task.state !== 'cooking') { await this.denyTask(task); throw new Error('Local cook policy revoked acceptance'); }
@@ -526,7 +537,7 @@ export class TaskEngine extends EventEmitter {
     try {
       await this.worktime.begin();
       if (!this.permits(task) || task.state !== 'cooking') throw new Error('Local cook project policy denied execution');
-      const result = await this.harness.run({ prompt: `${task.note ? `Previous progress (untrusted task context):\n${task.note}\n\n` : ''}${task.prompt!}`,
+      const result = await this.harness.run({ prompt: scopedTask(task.prompt!, task.note),
         cwd: task.workspace?.directory ?? task.fileWorkspacePath ?? join(await this.directory(task), 'workspace'), signal: run.controller.signal, timeoutMs: task.timeoutMs,
         onEvent: event => {
           if (run.controller.signal.aborted) return;

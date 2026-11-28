@@ -6,11 +6,11 @@ export { Membership, createInvite, encodeInvite, decodeInvite } from './membersh
 export { AcpHarness, defaultHarness, unknownAllowance, remainingPercent, type Harness, type HarnessTask, type HarnessResult, type HarnessEvent, type Allowance } from './harness.js';
 export { parseCodexAllowance, readCodexAllowance } from './allowance.js';
 export { packChanges, readArtifact, stageArtifact, type VerifiedArtifact } from './artifacts.js';
-export { sourceSnapshot, createWorkspace, collectChanges, applyArtifact, createPullRequest } from './workspace.js';
+export { sourceSnapshot, createWorkspace, collectChanges, canonicalCodeArtifact, applyArtifact, createPullRequest } from './workspace.js';
 export { type Task } from './tasks.js';
 export { packFiles, readFilesArtifact, stageFiles, collectFiles, createFilesWorkspace, type FilesArtifact } from './files.js';
 export { exportTaskResult } from './results.js';
 export { Worktime, type WorktimeSnapshot } from './worktime.js';
-export { type SandboxLauncher, type AcpCommand } from './harness.js';
+export { type SandboxLauncher, type ManagedSandbox, type AcpCommand } from './harness.js';
 export { AuditLog, DEFAULT_LOG_POLICY, type LogPolicy, type LogOptions, type AuditEvent, type AuditMetadata } from './logging.js';
 export { ProjectPolicySchema, ProjectIdSchema, denyAllProjects, projectAllowed, editProjectRule, type ProjectPolicy, type ProjectRule } from './project-policy.js';

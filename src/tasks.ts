@@ -15,7 +15,7 @@ export const TaskSchema = z.object({
   peerOffline: z.boolean().optional(), awaitingReassignment: z.boolean().optional(),
   delivery: z.object({ kind: z.enum(['result', 'checkpoint']), digest: Key, completed: z.boolean(), artifact: z.boolean(), note: z.string().max(32_768), acknowledged: z.boolean(), discarded: z.boolean().optional() }).strict().optional(),
   receipts: z.array(z.object({ attempt: z.string().uuid(), worker: Key, digest: Key }).strict()).max(8).optional(),
-  workspace: z.object({ directory: z.string(), baseline: Base, taskId: z.string().uuid(), baseCommit: Base }).optional(),
+  workspace: z.object({ directory: z.string(), baseline: Base, taskId: z.string().uuid(), baseCommit: Base, trustedGit: z.string().optional() }).optional(),
   timeoutMs: z.number().int().min(100).max(3_600_000),
 }).strict();
 export type Task = z.infer<typeof TaskSchema>;

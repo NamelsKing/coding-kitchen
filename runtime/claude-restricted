@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /opt/kitchen/node_modules/.bin/claude --setting-sources '' --settings '{"disableAllHooks":true,"autoMemoryEnabled":false,"permissions":{"disableBypassPermissionsMode":"disable","deny":["Read(/home/**)","Read(/run/**)","Read(/proc/**)","Read(/opt/**)"]}}' --disable-slash-commands --strict-mcp-config --mcp-config '{"mcpServers":{}}' --no-chrome "$@"

@@ -50,7 +50,7 @@ export function sessionView(session: KitchenSession, notice = '', repository: st
         allowance: [quotaText, hoursText].filter(Boolean).join(' · ') || 'private' };
     }).concat([...session.joining].filter(([key]) => !session.membership.has(key)).map(([key, name]) => ({ key, name, status: 'awaiting admission', allowance: 'not connected', pending: true }))),
     recipes, proposals: [...session.proposals].map(([id, p]) => ({ id, summary: p.proposal.body.action.type, votes: p.votes.length })),
-    notice: notice || (engine.harness.executionReady === false ? 'Execution disabled: OS isolation and cook project policy must be configured first.' : ''), repository: repository ? basename(repository) : null, selected, permission: null,
+    notice: notice || (engine.harness.executionReady === false ? engine.harness.executionNote ?? 'Execution disabled: verify the runtime, sign in separately and configure cook project policy.' : ''), repository: repository ? basename(repository) : null, selected, permission: null,
     // Default view snapshots are safe to capture. Fetch the private invite only for an explicit local reveal/copy.
     inviteCode: '', titleShared,
   };

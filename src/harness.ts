@@ -35,6 +35,7 @@ export interface HarnessResult { text: string; stopReason: string; completed: bo
 export interface Harness {
   readonly id: HarnessId;
   readonly executionReady?: boolean;
+  readonly executionNote?: string;
   run(task: HarnessTask): Promise<HarnessResult>;
   allowance(): Promise<Allowance>;
 }
@@ -42,7 +43,13 @@ export interface AcpCommand {
   command: string; args: string[]; env?: Record<string, string>;
 }
 /** Supplied by trusted local isolation code, never by a peer or task prompt. */
-export type SandboxLauncher = (command: AcpCommand, workspace: string) => ChildProcessWithoutNullStreams;
+export interface ManagedSandbox {
+  child: ChildProcessWithoutNullStreams;
+  cwd: string;
+  /** Stop all guest processes, export verified files, then remove the runtime. */
+  close(): Promise<void>;
+}
+export type SandboxLauncher = (command: AcpCommand, workspace: string, timeoutMs: number, signal: AbortSignal) => ChildProcessWithoutNullStreams | ManagedSandbox | Promise<ManagedSandbox>;
 const MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
 
 export function terminalText(text: string): string {
@@ -64,13 +71,18 @@ export class AcpHarness implements Harness {
     if (!Number.isFinite(timeoutMs) || timeoutMs < 1 || timeoutMs > 60 * 60_000) throw new Error('Task timeout must be finite and at most one hour');
     const controller = new AbortController();
     const signal = task.signal ? AbortSignal.any([task.signal, controller.signal]) : controller.signal;
-    const child = this.launcher(this.config, task.cwd);
-    let stderr = '', text = '', outputBytes = 0;
+    const timer = setTimeout(() => controller.abort(new Error('Harness task timed out')), timeoutMs);
+    let sandbox: ChildProcessWithoutNullStreams | ManagedSandbox;
+    try { sandbox = await this.launcher(this.config, task.cwd, timeoutMs, signal); }
+    catch { clearTimeout(timer); throw new Error('Isolated runtime could not start'); }
+    const managed = 'child' in sandbox ? sandbox : undefined;
+    const child = managed?.child ?? sandbox as ChildProcessWithoutNullStreams;
+    let text = '', outputBytes = 0;
     let failure: Error | undefined;
     const die = (error: Error): void => { failure ??= error; controller.abort(error); };
     child.on('error', error => die(error));
-    child.stderr.on('data', (chunk: Buffer) => { stderr = (stderr + terminalText(chunk.toString())).slice(-4096); });
-    const timer = setTimeout(() => die(new Error('Harness task timed out')), timeoutMs);
+    // Drain diagnostics without retaining provider login codes, secrets or transcripts.
+    child.stderr.resume();
     const app = client({ name: 'coding-kitchen' });
     app.onNotification(methods.client.session.update, ({ params }) => {
       const update = params.update;
@@ -112,7 +124,7 @@ export class AcpHarness implements Harness {
         clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
       }, { cancellationSignal: signal, stopWaitingOnCancel: true });
       if (init.protocolVersion !== PROTOCOL_VERSION) throw new Error('Harness ACP version is incompatible');
-      const session = await connection.agent.request(methods.agent.session.new, { cwd: task.cwd, mcpServers: [] }, { cancellationSignal: signal, stopWaitingOnCancel: true });
+      const session = await connection.agent.request(methods.agent.session.new, { cwd: managed?.cwd ?? task.cwd, mcpServers: [] }, { cancellationSignal: signal, stopWaitingOnCancel: true });
       const result = await connection.agent.request(methods.agent.session.prompt, {
         sessionId: session.sessionId, prompt: [{ type: 'text', text: task.prompt }],
       }, { cancellationSignal: signal, stopWaitingOnCancel: true });
@@ -120,9 +132,8 @@ export class AcpHarness implements Harness {
       return { text, stopReason: result.stopReason, completed: result.stopReason === 'end_turn' };
     } catch (error) {
       if (failure) throw failure;
-      if (signal.aborted) throw new Error('Harness task cancelled');
-      const diagnostic = stderr.replace(/(?:Bearer\s+|(?:api[_-]?key|token)\s*[=:]\s*)[^\s]+/gi, '[redacted]');
-      throw new Error(`Harness ${this.id} failed: ${(error as Error).message}${diagnostic ? ` (${diagnostic})` : ''}`);
+      if (signal.aborted) throw new Error(controller.signal.aborted ? 'Harness task timed out' : 'Harness task cancelled');
+      throw new Error(`Harness ${this.id} failed inside its isolated runtime`);
     } finally {
       clearTimeout(timer); signal.removeEventListener('abort', stop); stop();
       await new Promise<void>(resolve => {
@@ -133,6 +144,9 @@ export class AcpHarness implements Harness {
         }, 1000);
         child.once('exit', () => { clearTimeout(killer); resolve(); });
       });
+      // Killing docker-exec alone does not stop the guest. This must finish before
+      // TaskEngine collects a result or a portable handoff.
+      await managed?.close();
     }
   }
 }

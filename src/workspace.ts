@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { lstat, mkdir, readFile, rm, writeFile, chmod } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile, chmod } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { packChanges, readArtifact, safeRelativePath, MAX_ARTIFACT_BYTES, MAX_ARTIFACT_FILES, MAX_FILE_BYTES, type ChangeFile, type VerifiedArtifact } from './artifacts.js';
@@ -45,7 +45,25 @@ export async function sourceSnapshot(repository: string, taskId: string): Promis
   return { bytes: await packChanges({ taskId, baseCommit: base, comment: 'Committed source snapshot', patch: Buffer.alloc(0), files }), base, paths: files.map(file => file.path) };
 }
 
-export interface TaskWorkspace { directory: string; baseline: string; baseCommit: string; taskId: string }
+export interface TaskWorkspace { directory: string; baseline: string; baseCommit: string; taskId: string; trustedGit?: string | undefined }
+function taskGitEnvironment(): NodeJS.ProcessEnv {
+  return { PATH: process.env.PATH, ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
+    LANG: 'C', LC_ALL: 'C', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_SYSTEM: process.platform === 'win32' ? 'NUL' : '/dev/null',
+    GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null', GIT_CONFIG_COUNT: '0', GIT_ATTR_NOSYSTEM: '1',
+    GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat' };
+}
+const safeGitOptions = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'diff.external=', '-c', 'core.attributesFile=/dev/null', '-c', 'init.templateDir=', '-c', 'core.autocrlf=false'];
+async function cleanTaskGit(cwd: string, args: string[]): Promise<Buffer> {
+  const result = await execute('git', [...safeGitOptions, ...args], { cwd, shell: false, encoding: 'buffer', maxBuffer: 20 * 1024 * 1024, timeout: 30_000, env: taskGitEnvironment() });
+  return result.stdout;
+}
+async function taskGit(workspace: TaskWorkspace, args: string[]): Promise<Buffer> {
+  const expected = `${workspace.directory}-metadata.git`;
+  if (!workspace.trustedGit || resolve(workspace.trustedGit) !== expected || await realpath(workspace.directory) !== workspace.directory || await realpath(workspace.trustedGit) !== expected) throw new Error('Workspace needs trusted Git metadata outside the task tree');
+  const info = await lstat(expected);
+  if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('Invalid trusted Git metadata');
+  return cleanTaskGit(workspace.directory, [`--git-dir=${expected}`, `--work-tree=${workspace.directory}`, ...args]);
+}
 async function writeFiles(directory: string, artifact: VerifiedArtifact): Promise<void> {
   for (const item of artifact.manifest.files) {
     const target = join(directory, safeRelativePath(item.path));
@@ -58,19 +76,23 @@ export async function createWorkspace(directory: string, snapshot: Buffer, taskI
   const source = await readArtifact(snapshot, { taskId, baseCommit: base });
   if (source.manifest.deleted.length || source.patch.length) throw new Error('Source snapshot cannot contain changes or deletions');
   await mkdir(directory, { recursive: false, mode: 0o700 });
+  directory = await realpath(directory);
   await writeFiles(directory, source);
-  await git(directory, ['init', '--quiet', '--initial-branch=recipe', `--object-format=${base.length === 64 ? 'sha256' : 'sha1'}`]);
-  await git(directory, ['add', '--all']);
-  await git(directory, ['-c', 'user.name=Coding Kitchen', '-c', 'user.email=kitchen@localhost', 'commit', '--quiet', '--no-gpg-sign', '-m', 'Source snapshot']);
-  const baseline = (await git(directory, ['rev-parse', 'HEAD'])).toString().trim();
+  const trustedGit = `${directory}-metadata.git`;
+  await mkdir(trustedGit, { mode: 0o700 });
+  await cleanTaskGit(directory, ['init', '--quiet', '--initial-branch=recipe', `--object-format=${base.length === 64 ? 'sha256' : 'sha1'}`, `--separate-git-dir=${trustedGit}`]);
+  const workspace: TaskWorkspace = { directory, trustedGit, baseline: '', baseCommit: base, taskId };
+  await taskGit(workspace, ['add', '--all']);
+  await taskGit(workspace, ['-c', 'user.name=Coding Kitchen', '-c', 'user.email=kitchen@localhost', 'commit', '--quiet', '--allow-empty', '--no-gpg-sign', '-m', 'Source snapshot']);
+  workspace.baseline = (await taskGit(workspace, ['rev-parse', 'HEAD'])).toString().trim();
   if (checkpoint) await writeVerifiedChanges(directory, await readArtifact(checkpoint, { taskId, baseCommit: base }));
-  return { directory, baseline, baseCommit: base, taskId };
+  return workspace;
 }
 
 export async function collectChanges(workspace: TaskWorkspace, comment: string): Promise<Buffer> {
   const { directory, baseline, taskId, baseCommit } = workspace;
-  const changed = (await git(directory, ['diff', '--no-ext-diff', '--no-textconv', '--name-only', '-z', baseline])).toString('utf8').split('\0').filter(Boolean);
-  const untracked = (await git(directory, ['ls-files', '--others', '--exclude-standard', '-z'])).toString('utf8').split('\0').filter(Boolean);
+  const changed = (await taskGit(workspace, ['diff', '--no-ext-diff', '--no-textconv', '--name-only', '-z', baseline])).toString('utf8').split('\0').filter(Boolean);
+  const untracked = (await taskGit(workspace, ['ls-files', '--others', '--exclude-standard', '-z'])).toString('utf8').split('\0').filter(Boolean);
   const paths = [...new Set([...changed, ...untracked])];
   if (paths.length > MAX_ARTIFACT_FILES) throw new Error('Too many changed files');
   const files: ChangeFile[] = [], deleted: string[] = [];
@@ -79,16 +101,26 @@ export async function collectChanges(workspace: TaskWorkspace, comment: string):
     safeRelativePath(name); await assertSafeParents(directory, name);
     try {
       const info = await lstat(join(directory, name));
-      if (!info.isFile() || info.isSymbolicLink() || info.size > MAX_FILE_BYTES) throw new Error(`Unsupported changed file: ${name}`);
+      if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || info.size > MAX_FILE_BYTES) throw new Error(`Unsupported changed file: ${name}`);
       total += info.size;
       if (total > MAX_ARTIFACT_BYTES - MAX_ARTIFACT_FILES * 1024 - 65_536) throw new Error('Changes exceed total size limit');
       files.push({ path: name, bytes: await readFile(join(directory, name)), executable: !!(info.mode & 0o111) });
     } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') deleted.push(name); else throw error; }
   }
   // Intent-to-add makes untracked files appear in a normal, portable Git diff.
-  if (untracked.length) await git(directory, ['add', '--intent-to-add', '--', ...untracked]);
-  const patch = await git(directory, ['diff', '--no-ext-diff', '--no-textconv', '--binary', '--full-index', '--no-renames', baseline]);
+  if (untracked.length) await taskGit(workspace, ['add', '--intent-to-add', '--', ...untracked]);
+  const patch = await taskGit(workspace, ['diff', '--no-ext-diff', '--no-textconv', '--binary', '--full-index', '--no-renames', baseline]);
   return packChanges({ taskId, baseCommit, comment: comment.slice(0, 32_768), patch, files, deleted });
+}
+
+/** Regenerate a peer's diff from its verified file map; never interpret peer patch instructions. */
+export async function canonicalCodeArtifact(snapshot: Buffer, artifact: VerifiedArtifact, parent: string): Promise<Buffer> {
+  const temporary = await mkdtemp(join(parent, 'verify-'));
+  try {
+    const workspace = await createWorkspace(join(temporary, 'tree'), snapshot, artifact.manifest.taskId, artifact.manifest.baseCommit);
+    await writeVerifiedChanges(workspace.directory, artifact);
+    return await collectChanges(workspace, artifact.manifest.comment);
+  } finally { await rm(temporary, { recursive: true, force: true }); }
 }
 
 async function assertSafeParents(root: string, name: string): Promise<void> {
@@ -104,7 +136,7 @@ async function writeVerifiedChanges(root: string, artifact: VerifiedArtifact): P
   // Apply the manifest's verified file map, never arbitrary patch instructions.
   for (const name of [...artifact.manifest.deleted, ...artifact.manifest.files.map(item => item.path)]) {
     await assertSafeParents(root, name);
-    try { const info = await lstat(join(root, name)); if (!info.isFile() || info.isSymbolicLink()) throw new Error('Change destination is not a regular file'); }
+    try { const info = await lstat(join(root, name)); if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1) throw new Error('Change destination is not a regular file'); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   }
   for (const name of artifact.manifest.deleted) await rm(join(root, name), { force: true });
@@ -124,7 +156,7 @@ export async function applyArtifact(repository: string, artifact: VerifiedArtifa
     await assertSafeParents(repository, name);
     try {
       const info = await lstat(join(repository, name));
-      if (!info.isFile() || info.isSymbolicLink()) throw new Error('Apply destination is not a regular file');
+      if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1) throw new Error('Apply destination is not a regular file');
       const bytes = await readFile(join(repository, name)); originals.set(name, { bytes, mode: info.mode & 0o777 });
       await mkdir(dirname(join(backup, name)), { recursive: true, mode: 0o700 });
       await writeFile(join(backup, name), bytes, { flag: 'wx', mode: 0o600 });

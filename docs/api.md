@@ -21,7 +21,7 @@ const settings = (await store.settings()) ?? {
 };
 await store.saveSettings(settings);
 const session = new KitchenSession(
-  store, settings, await configuredHarness(settings.harness),
+  store, settings, await configuredHarness(settings.harness, store, settings.execution),
 );
 session.on('notice', console.log);
 await session.start();
@@ -49,14 +49,19 @@ The invite is a team secret; never log it to a public service.
 ## Execution boundary
 
 Production ACP execution fails closed without a trusted local `SandboxLauncher`.
-Default adapters have `executionReady === false` and reject work before spawning
-an agent. A verified OS-isolation/authentication backend remains required work;
-cook-owned project policy is implemented below. There is no public unsafe launch switch. Do not substitute
+Bare adapters have `executionReady === false`. `configuredHarness(id, store, mode)`
+selects only a verified, separately authenticated container profile. Cloud-only and
+unsupported profiles stay blocked. There is no public unsafe launch switch. Do not substitute
 a plain host `spawn` or a changed working directory for that boundary.
 
 The launcher is supplied by trusted local integration code, never through task
 messages, model output or peer settings. Unit tests inject a fake agent process;
-they do not establish sandbox confinement for a real provider.
+they do not establish sandbox confinement for a real provider. A managed launcher
+returns `{ child, cwd, close }`: `cwd` is the guest path and `close()` stops every
+task process, collects verified files and removes the runtime. ACP awaits it before
+returning or completing cancellation. Killing docker-exec alone is insufficient.
+Runtime inputs must be private copied task workspaces, not normal Git checkouts;
+use `TaskEngine` to prepare Code snapshots and retain their trusted metadata.
 
 Any `Harness` implements `id`, `run(task)` and `allowance()`. The interface makes
 provider execution mockable without a provider login. Unknown allowance has an
@@ -65,7 +70,11 @@ empty window array, not zero utilization. A refusal/cancel/timeout is not succes
 `sourceSnapshot` → `createWorkspace` → `collectChanges` → `readArtifact` →
 `stageArtifact` is the code transport flow. `applyArtifact` is a separate explicit
 operation. It applies the manifest's verified file map, not executable patch
-instructions. `createPullRequest` is also separate and uses local Git/gh access.
+instructions. `canonicalCodeArtifact` rebuilds peer diffs from the verified file
+map and original source before staging/export/handoff. Generated task repos use
+clean configuration and separate trusted Git metadata. Legacy active workspaces
+without that metadata need a fresh attempt. `createPullRequest` is separate and
+uses local Git/gh access.
 
 Limits are enforced before accepting archives or allocating transfer buffers.
 Peer keys are authenticated on the wire; modifying a local whitelist cannot
