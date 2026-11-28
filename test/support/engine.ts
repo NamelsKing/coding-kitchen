@@ -42,5 +42,8 @@ export async function setup(run: (task: HarnessTask) => ReturnType<Harness['run'
   const engines = stores.map((store, i) => new TaskEngine(nets[i]!, store, harness, { auto, ...options(i) }));
   const notices: string[] = []; engines.forEach(e => e.on('notice', note => notices.push(note)));
   await Promise.all(engines.map(e => e.start()));
+  // Every listener must be registered before the initial scheduling snapshot.
+  await Promise.all(engines.map(e => e.announce()));
+  await until(() => engines.every(engine => engine.network.connectedKeys().every(key => engine.cooks.has(key))));
   return { root, stores, nets, engines, notices, calls: () => calls, async close() { await Promise.all(engines.map(e => e.stop())); await Promise.all(stores.map(s => s.close())); await rm(root, { recursive: true, force: true }); } };
 }
