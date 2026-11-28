@@ -41,6 +41,7 @@ function Settings({ view, nav }: { view: DashboardView; nav: Navigation }): Reac
     ['Refresh allowance', 'Read now', 'Uses the selected CLI’s supported reader; unavailable stays unknown.'],
     ['Daily cook hours', view.hours ?? 'Unlimited', 'Enter /hours unlimited or /hours 4. Current tasks finish; new starts wait after exhaustion.'],
     ['Requester recovery', view.autoReassign ? 'Automatic reassignment' : 'Manual reassignment', 'Only your outgoing tasks. This does not enable automatic acceptance on another cook.'],
+    ['Cook project policy', view.projectPolicySummary ?? 'Deny all · no grants', 'Enter lists rules. /project allow KEY ID · /questions KEY on|off · /file-tasks KEY on|off.'],
   ];
   return <Box flexDirection="column" borderStyle="round" borderColor="cyan" paddingX={2} minHeight={24}>
     <Text bold color="cyan">SETTINGS · {view.self}</Text><Text dimColor>↑↓ choose · Enter toggle · Esc back</Text>
@@ -115,7 +116,7 @@ export function Dashboard({ view, navigation = initialNavigation(), input = '', 
     {view.permission && <Box flexDirection="column" borderStyle="round" borderColor="red" paddingX={1}><Text bold color="red">LOCAL TOOL PERMISSION · /allow once or /deny</Text><Text>{view.permission}</Text></Box>}
     <Text color="cyan" wrap="truncate-end">{actions}</Text>
     <Text dimColor wrap="truncate-end">{view.notice || ' '}</Text>
-    <Text dimColor wrap="truncate-end">{nav.composing ? 'COMPOSER · Enter sends · Ctrl+V paste · Esc back' : '↑↓ select · PgUp/PgDn page · Home/End · Tab panels · n new'}   {view.repository ? `Code: ${view.repository}` : view.taskMode === 'files' ? 'Files task' : 'Text question'}{view.destinationName ? ` → ${view.destinationName}` : ''}</Text>
+    <Text dimColor wrap="truncate-end">{nav.composing ? 'COMPOSER · Enter sends · Ctrl+V paste · Esc back' : '↑↓ select · PgUp/PgDn page · Home/End · Tab panels · n new'}   {view.repository ? `Code: ${view.repository} · ${view.projectId ?? '/project ID required'}` : view.taskMode === 'files' ? 'Files task' : 'Text question'}{view.destinationName ? ` → ${view.destinationName}` : ''}</Text>
     <Box borderStyle="round" borderColor={nav.composing ? 'yellow' : 'gray'} paddingX={1}><Text color="yellow">chef ❯ </Text><Text wrap="truncate-end">{interactive && nav.composing ? <>{before}<Text inverse>{at}</Text>{after}</> : input || 'Press n to write a task, / for a command'}</Text></Box>
   </Box>;
 }
@@ -140,6 +141,7 @@ export class PermissionGate extends EventEmitter {
 export function LiveDashboard({ session, gate, onCommand, clipboardReader = readText }: { session: KitchenSession; gate: PermissionGate; onCommand(command: string): Promise<CommandResult>; clipboardReader?(): Promise<string> }): React.JSX.Element {
   const [, refresh] = useState(0), [nav, setNav] = useState(initialNavigation), [notice, setNotice] = useState(''), [repository, setRepository] = useState<string | null>(null), [selected, setSelected] = useState<string | null>(null), [titleShared, setTitleShared] = useState(false), [destinationName, setDestinationName] = useState<string | null>(null), [taskMode, setTaskMode] = useState('question');
   const [size, setSize] = useState(() => ({ columns: process.stdout.columns || 112, rows: process.stdout.rows || 44 }));
+  const [projectId, setProjectId] = useState<string | undefined>();
   useEffect(() => {
     const change = (): void => refresh(n => n + 1), message = (text: string): void => setNotice(terminalText(text));
     session.on('change', change); session.on('notice', message); gate.on('change', change);
@@ -150,6 +152,7 @@ export function LiveDashboard({ session, gate, onCommand, clipboardReader = read
   }, [session, gate]);
   const view = sessionView(session, notice, repository, selected, titleShared, taskMode);
   view.destinationName = destinationName;
+  if (projectId) view.projectId = projectId;
   if (nav.screen === 'invite' && nav.revealInvite) view.inviteCode = encodeInvite(session.membership.invite);
   if (gate.current) {
     const raw = terminalText(JSON.stringify(gate.current.toolCall, null, 2));
@@ -170,6 +173,7 @@ export function LiveDashboard({ session, gate, onCommand, clipboardReader = read
     void onCommand(command).then(result => {
       setNotice(terminalText(result.notice ?? 'Ready.'));
       if (result.taskMode) setTaskMode(result.taskMode);
+      if (result.projectId) setProjectId(result.projectId);
       if ('repository' in result) setRepository(result.repository ?? null);
       if ('titleShared' in result) setTitleShared(result.titleShared ?? false);
       if ('destinationName' in result) setDestinationName(result.destinationName ?? null);

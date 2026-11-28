@@ -27,7 +27,7 @@ export function navigate(previous: Navigation, key: Key, view: DashboardView, op
     return result;
   }
   if (nav.screen === 'settings') {
-    if (name === 'up' || name === 'down') nav.setting = (nav.setting + (name === 'down' ? 1 : 7)) % 8;
+    if (name === 'up' || name === 'down') nav.setting = (nav.setting + (name === 'down' ? 1 : 8)) % 9;
     if (['enter', 'left', 'right', ' '].includes(name)) {
       if (nav.setting === 0) {
         const ids = ['codex', 'claude', 'cursor', 'pi']; result.command = `/harness ${ids[(ids.indexOf(view.harness) + (name === 'left' ? 3 : 1)) % ids.length]}`;
@@ -37,7 +37,8 @@ export function navigate(previous: Navigation, key: Key, view: DashboardView, op
       else if (nav.setting === 4) { nav.screen = 'dashboard'; nav.composing = true; nav.input = '/repo '; nav.cursor = 6; }
       else if (nav.setting === 5) result.command = '/refresh';
       else if (nav.setting === 6) { nav.screen = 'dashboard'; nav.composing = true; nav.input = '/hours '; nav.cursor = 7; }
-      else result.command = `/recovery ${view.autoReassign ? 'manual' : 'auto'}`;
+      else if (nav.setting === 7) result.command = `/recovery ${view.autoReassign ? 'manual' : 'auto'}`;
+      else result.command = '/projects';
     }
     return result;
   }

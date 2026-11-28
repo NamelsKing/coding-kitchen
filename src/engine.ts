@@ -15,6 +15,7 @@ import { sourceSnapshot, createWorkspace, collectChanges, type TaskWorkspace } f
 import { readArtifact, stageArtifact } from './artifacts.js';
 import { collectFiles, createFilesWorkspace, readFilesArtifact, stageFiles } from './files.js';
 import { Worktime } from './worktime.js';
+import { ProjectIdSchema, ProjectPolicySchema, denyAllProjects, hasProjectGrants, projectAllowed, type ProjectPolicy } from './project-policy.js';
 
 export interface TaskNetwork extends EventEmitter {
   identity: { key: PeerKey }; membership: Membership;
@@ -27,6 +28,7 @@ export interface EngineOptions {
   auto?: boolean; discloseAllowance?: boolean; heartbeatMs?: number; allowanceMs?: number;
   dailyHours?: number | null; autoReassign?: boolean; heartbeatMisses?: number; now?(): number; timeZone?: string;
   onPermission?(request: RequestPermissionRequest): Promise<string | null>;
+  projectPolicy?: ProjectPolicy;
 }
 
 /** Requesters own attempt assignment. Private work never travels in status fanout. */
@@ -42,6 +44,7 @@ export class TaskEngine extends EventEmitter {
   private serial = Promise.resolve(); private closing = false;
   private savedRecords = new Map<string, string>();
   private auditRecords = new Map<string, string>();
+  private policy: ProjectPolicy;
   private watches = new Map<string, { attempt: string; peer: string; pending?: string; misses: number }>();
   private delivering = new Set<string>();
   private inbound = new Map<string, { attempt: string; digest: string }>();
@@ -54,9 +57,34 @@ export class TaskEngine extends EventEmitter {
   constructor(readonly network: TaskNetwork, readonly store: KitchenStore, public harness: Harness, private options: EngineOptions = {}) {
     super(); this.auto = options.auto ?? false; this.discloseAllowance = options.discloseAllowance ?? false;
     this.autoReassign = options.autoReassign ?? false;
+    this.policy = ProjectPolicySchema.parse(options.projectPolicy ?? denyAllProjects());
     this.worktime = new Worktime(store, options.dailyHours ?? null, options.now ?? Date.now, options.timeZone);
   }
   get key(): PeerKey { return this.network.identity.key; }
+  get projectPolicy(): ProjectPolicy { return structuredClone(this.policy); }
+  private permits(task: Pick<Task, 'requester' | 'kind' | 'projectId'>): boolean { return projectAllowed(this.policy, task.requester, task.kind, task.projectId); }
+  async setProjectPolicy(policy: ProjectPolicy): Promise<void> {
+    this.policy = ProjectPolicySchema.parse(policy);
+    this.store.logs.record('policy.changed', { count: this.policy.rules.length });
+    const denied = [...this.tasks.values()].filter(task => task.worker === this.key && !this.permits(task) && (['offered', 'cooking', 'interrupted'].includes(task.state) || task.delivery && !task.delivery.acknowledged && !task.delivery.discarded));
+    // Stop every affected task before disk/network waits; an unresponsive peer cannot delay revocation.
+    for (const task of denied) this.markDenied(task);
+    if (denied.length) await this.persist();
+    for (const task of denied) void this.network.send(task.requester, { type: 'task.policy.denied', ...this.envelope(task) }).catch(() => {});
+    await this.announce(); await this.pickNext(); this.changed();
+  }
+  private markDenied(task: Task): void {
+    this.store.logs.record('policy.denied', { taskId: task.id, attempt: task.attempt, peer: task.requester, kind: task.kind });
+    task.state = 'cancelled'; task.note = 'Local cook project policy denied this task.';
+    if (task.delivery) task.delivery.discarded = true;
+    this.running.get(task.id)?.controller.abort(); this.watches.delete(task.id); this.inbound.delete(task.id);
+    for (const [id, transfer] of this.transfers) if (transfer.task === task.id) { clearTimeout(transfer.timer); this.transfers.delete(id); }
+  }
+  private async denyTask(task: Task): Promise<void> {
+    this.markDenied(task);
+    await this.persist();
+    await this.network.send(task.requester, { type: 'task.policy.denied', ...this.envelope(task) }).catch(() => {});
+  }
   private notice(message: string): void { this.store.logs.record('engine.warning'); this.emit('notice', terminalText(message).slice(0, 1000)); }
   private changed(): void { this.emit('change'); }
   private async persist(): Promise<void> {
@@ -110,7 +138,7 @@ export class TaskEngine extends EventEmitter {
   }
   private async pickNext(): Promise<void> {
     if (!this.auto || this.closing || !this.worktime.snapshot().available || this.harness.executionReady === false || this.running.size || [...this.tasks.values()].some(t => t.worker === this.key && t.state === 'cooking')) return;
-    const next = [...this.tasks.values()].filter(t => t.worker === this.key && t.state === 'offered').sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0];
+    const next = [...this.tasks.values()].filter(t => t.worker === this.key && t.state === 'offered' && this.permits(t)).sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0];
     if (next) await this.accept(next.id);
   }
   async announce(): Promise<void> {
@@ -118,7 +146,7 @@ export class TaskEngine extends EventEmitter {
     const remaining = this.discloseAllowance ? remainingPercent(this.allowance) : null;
     const budget = this.worktime.snapshot();
     const presence: Presence = { type: 'presence', auto: this.auto, busy: this.running.size > 0 || [...this.tasks.values()].some(t => t.worker === this.key && ['offered', 'cooking'].includes(t.state)),
-      accepting: budget.available && this.harness.executionReady !== false,
+      accepting: budget.available && this.harness.executionReady !== false && hasProjectGrants(this.policy),
       ...(this.discloseAllowance ? { dailyMinutesRemaining: budget.remainingMs === null ? null : budget.remainingMs / 60_000 } : {}),
       harnesses: [this.harness.id], checkedAt: new Date().toISOString(),
       ...(remaining == null ? {} : { remainingPercent: remaining, allowanceSource: this.allowance.source }) };
@@ -189,11 +217,12 @@ export class TaskEngine extends EventEmitter {
       if (task.worker === this.key && task.state === 'cooking' && task.prompt === undefined && this.network.isConnected(task.requester))
         await this.network.send(task.requester, { type: 'task.accept', ...this.envelope(task) }).catch(() => {});
       else if (task.requester === this.key && task.state === 'offered' && task.worker && this.network.isConnected(task.worker))
-        await this.network.send(task.worker, { type: 'task.offer', ...this.envelope(task), kind: task.kind, title: task.title, ...(task.baseCommit ? { baseCommit: task.baseCommit } : {}), createdAt: task.createdAt, timeoutMs: task.timeoutMs }).catch(() => {});
+        await this.network.send(task.worker, { type: 'task.offer', ...this.envelope(task), kind: task.kind, ...(task.projectId ? { projectId: task.projectId } : {}), title: task.title, ...(task.baseCommit ? { baseCommit: task.baseCommit } : {}), createdAt: task.createdAt, timeoutMs: task.timeoutMs }).catch(() => {});
     }
   }
   private async retryDeliveries(): Promise<void> {
     for (const task of this.tasks.values()) if (task.worker === this.key && task.delivery && !task.delivery.acknowledged && !task.delivery.discarded && this.network.membership.has(this.key) && this.network.isConnected(task.requester) && this.network.membership.has(task.requester)) {
+      if (!this.permits(task)) { await this.denyTask(task); continue; }
       await this.network.send(task.requester, { type: 'task.delivery.offer', ...this.envelope(task), digest: task.delivery.digest }).catch(() => {});
     }
   }
@@ -210,12 +239,14 @@ export class TaskEngine extends EventEmitter {
       if (task.kind === 'files') { const verified = await readFilesArtifact(artifact, task.id); task.resultInfo = `Files tar · ${verified.manifest.files.length} files\n${verified.manifest.files.map(file => file.path).join('\n')}`.slice(0, 60_000); }
       else { const verified = await readArtifact(artifact, { taskId: task.id, baseCommit: task.baseCommit! }); task.resultInfo = `Git diff · ${verified.manifest.files.length} added/changed, ${verified.manifest.deleted.length} deleted\n${terminalText(verified.patch.subarray(0, 28_000).toString('utf8'))}`; }
     }
+    if (!this.permits(task) || task.state === 'cancelled') { await this.denyTask(task); return; }
     task.delivery = { kind, digest: this.deliveryHash(task, kind, completed, note, Buffer.from(JSON.stringify(task.text)), artifact), completed, artifact: !!artifact, note, acknowledged: false };
     task.state = kind === 'checkpoint' ? 'interrupted' : completed ? 'done' : 'failed'; task.note = note;
     await this.persist();
   }
   private async flushDelivery(task: Task): Promise<void> {
-    if (!task.delivery || task.delivery.acknowledged || this.delivering.has(task.id) || this.closing) return;
+    if (!task.delivery || task.delivery.acknowledged || task.delivery.discarded || this.delivering.has(task.id) || this.closing) return;
+    if (!this.permits(task)) { await this.denyTask(task); return; }
     this.delivering.add(task.id);
     try {
       const delivery = task.delivery;
@@ -228,10 +259,19 @@ export class TaskEngine extends EventEmitter {
   }
   private async participantControl(from: string, message: z.infer<typeof TaskMessage>): Promise<boolean> {
     const task = this.tasks.get(message.taskId);
+    if (message.type === 'task.policy.denied') {
+      if (!task || task.attempt !== message.attempt || task.requester !== this.key || task.worker !== from || !['offered', 'cooking', 'interrupted'].includes(task.state)) return true;
+      task.state = task.state === 'offered' ? 'declined' : 'interrupted'; task.note = 'Cook project policy does not permit this task.';
+      if (task.state === 'interrupted') task.awaitingReassignment = this.autoReassign;
+      this.watches.delete(task.id); await this.persist(); await this.status(task); return true;
+    }
     if (message.type === 'task.ping') {
       const current = task?.attempt === message.attempt && [task.requester, task.worker].includes(from);
+      if (current && task.worker === this.key && task.requester === from && !this.permits(task)) {
+        await this.network.send(from, { type: 'task.policy.denied', ...this.envelope(task) }); return true;
+      }
       const state = !current ? task?.requester === this.key && task.attempt !== message.attempt ? 'superseded' : 'idle' : task.requester === this.key ? (task.state === 'cancelled' ? 'superseded' : ['done', 'failed'].includes(task.state) ? 'complete' : 'ready')
-        : task.delivery ? 'complete' : this.running.has(task.id) ? 'working' : task.state === 'cooking' && task.prompt === undefined ? 'ready' : task.state === 'offered' ? 'ready' : 'idle';
+        : task.state === 'cancelled' ? 'superseded' : task.delivery ? 'complete' : this.running.has(task.id) ? 'working' : task.state === 'cooking' && task.prompt === undefined ? 'ready' : task.state === 'offered' ? 'ready' : 'idle';
       await this.network.send(from, { type: 'task.pong', taskId: message.taskId, attempt: message.attempt, nonce: message.nonce, state }); return true;
     }
     if (message.type === 'task.pong') {
@@ -318,16 +358,18 @@ export class TaskEngine extends EventEmitter {
       candidates.filter(item => item.info!.presence.remainingPercent == null);
     return pool.length ? pool[randomInt(pool.length)]!.key : null;
   }
-  async submit(prompt: string, options: { title?: string; shareTitle?: boolean; repository?: string; kind?: 'question' | 'code' | 'files'; worker?: PeerKey; timeoutMs?: number } = {}): Promise<Task> {
+  async submit(prompt: string, options: { title?: string; shareTitle?: boolean; repository?: string; projectId?: string; kind?: 'question' | 'code' | 'files'; worker?: PeerKey; timeoutMs?: number } = {}): Promise<Task> {
     if (!this.network.membership.has(this.key)) throw new Error('Wait for kitchen admission');
     if (this.tasks.size >= 256) throw new Error('Recipe history is full; archive old local state before adding more');
     if (!prompt.trim() || Buffer.byteLength(JSON.stringify(prompt)) > 128 * 1024) throw new Error('Prompt must be nonempty and at most 128 KiB when encoded');
     const now = new Date().toISOString();
     if (options.kind === 'code' && !options.repository || options.kind === 'files' && options.repository) throw new Error('Code requires a repository; Files uses an independent task folder');
+    if (options.repository) ProjectIdSchema.parse(options.projectId);
     const task = TaskSchema.parse({ id: randomUUID(), attempt: randomUUID(), requester: this.key, kind: options.repository ? 'code' : options.kind ?? 'question',
       title: terminalText(options.title ?? 'Private recipe').slice(0, 120), shareTitle: options.shareTitle ?? false,
       state: 'queued', createdAt: now, updatedAt: now, prompt, text: '', note: '', timeoutMs: options.timeoutMs ?? 900_000,
       ...(options.repository ? { repository: options.repository } : {}) });
+    if (options.repository) task.projectId = options.projectId!;
     if (options.repository) {
       const snapshot = await sourceSnapshot(options.repository, task.id); task.baseCommit = snapshot.base;
       task.sourcePath = join(await this.directory(task), 'source.tar'); await writeFile(task.sourcePath, snapshot.bytes, { flag: 'wx', mode: 0o600 });
@@ -344,6 +386,7 @@ export class TaskEngine extends EventEmitter {
     task.worker = worker; task.state = 'offered'; task.updatedAt = new Date().toISOString();
     await this.persist(); await this.status(task);
     try { await this.network.send(worker, { type: 'task.offer', ...this.envelope(task), kind: task.kind, title: task.title,
+      ...(task.projectId ? { projectId: task.projectId } : {}),
       ...(task.baseCommit ? { baseCommit: task.baseCommit } : {}), createdAt: task.createdAt, timeoutMs: task.timeoutMs }); }
     catch (error) { task.state = 'interrupted'; await this.persist(); await this.status(task); throw error; }
   }
@@ -357,9 +400,11 @@ export class TaskEngine extends EventEmitter {
   async accept(id: string): Promise<void> {
     const task = this.tasks.get(id);
     if (!task || task.worker !== this.key || task.state !== 'offered' || this.running.size || [...this.tasks.values()].some(t => t.worker === this.key && t.state === 'cooking')) throw new Error('No available offered recipe, or this cook is busy');
+    if (!this.permits(task)) { await this.denyTask(task); throw new Error('Local cook project policy does not permit this task'); }
     if (this.harness.executionReady === false) throw new Error('Execution disabled: OS isolation and cook project policy are required');
     if (!this.worktime.snapshot().available) throw new Error('Daily cook-hour budget is exhausted');
     task.state = 'cooking'; await this.persist(); await this.announce();
+    if (!this.permits(task) || task.state !== 'cooking') { await this.denyTask(task); throw new Error('Local cook policy revoked acceptance'); }
     await this.network.send(task.requester, { type: 'task.accept', ...this.envelope(task) });
   }
   async decline(id: string): Promise<void> {
@@ -404,16 +449,21 @@ export class TaskEngine extends EventEmitter {
     const message = TaskMessage.parse(raw);
     if (await this.participantControl(from, message)) return;
     if (message.type === 'task.offer') {
+      if (!this.permits({ requester: from, kind: message.kind, ...(message.projectId ? { projectId: message.projectId } : {}) })) {
+        this.store.logs.record('policy.denied', { taskId: message.taskId, attempt: message.attempt, peer: from, kind: message.kind });
+        await this.network.send(from, { type: 'task.policy.denied', taskId: message.taskId, attempt: message.attempt }); return;
+      }
       const previous = this.tasks.get(message.taskId);
       if (this.tasks.size >= 256 || [...this.tasks.values()].filter(t => t.worker === this.key && ['offered', 'cooking'].includes(t.state)).length >= 16) throw new Error('Incoming recipe queue is full');
       if (previous?.requester === from && previous.attempt === message.attempt && ['offered', 'cooking'].includes(previous.state)) {
-        if (previous.kind !== message.kind || previous.title !== terminalText(message.title) || previous.baseCommit !== message.baseCommit || previous.timeoutMs !== message.timeoutMs) throw new Error('Conflicting repeated offer');
+        if (previous.kind !== message.kind || previous.projectId !== message.projectId || previous.title !== terminalText(message.title) || previous.baseCommit !== message.baseCommit || previous.timeoutMs !== message.timeoutMs) throw new Error('Conflicting repeated offer');
         await this.pickNext(); return;
       }
       if (previous && (previous.requester !== from || previous.state === 'cooking' || previous.attempt === message.attempt)) throw new Error('Repeated or conflicting offer');
       if (message.kind === 'code' && !message.baseCommit) throw new Error('Code recipe has no committed base');
       const now = new Date().toISOString();
       const task = TaskSchema.parse({ id: message.taskId, attempt: message.attempt, requester: from, worker: this.key, kind: message.kind,
+        ...(message.projectId ? { projectId: message.projectId } : {}),
         title: terminalText(message.title), shareTitle: false, state: 'offered', createdAt: message.createdAt, updatedAt: now, text: '', note: '',
         timeoutMs: message.timeoutMs, ...(message.baseCommit ? { baseCommit: message.baseCommit } : {}) });
       this.tasks.set(task.id, task); await this.persist(); this.emit('offered', task);
@@ -437,6 +487,7 @@ export class TaskEngine extends EventEmitter {
     } else if (message.type === 'task.decline') {
       if (task.state !== 'offered') throw new Error('Cannot decline an accepted recipe'); task.state = 'declined'; await this.persist(); await this.status(task);
     } else if (message.type === 'task.payload') {
+      if (!this.permits(task)) { await this.denyTask(task); return; }
       if (task.prompt !== undefined && task.prompt === message.prompt && task.note === message.note && (this.running.has(task.id) || task.delivery)) return;
       if (task.state !== 'cooking' || this.running.has(task.id) || task.prompt !== undefined) throw new Error('Recipe was not accepted or already started');
       task.prompt = message.prompt; task.note = message.note;
@@ -450,6 +501,7 @@ export class TaskEngine extends EventEmitter {
         await privateDirectory(join(await this.directory(task), 'workspace'));
       }
       await this.persist();
+      if (!this.permits(task) || task.state !== 'cooking') { await this.denyTask(task); return; }
       const controller = new AbortController();
       const run: Running = { controller, checkpoint: false, completion: Promise.resolve() };
       this.running.set(task.id, run); run.completion = this.executeTask(task, run); await this.announce();
@@ -473,6 +525,7 @@ export class TaskEngine extends EventEmitter {
     this.store.logs.record('task.run.started', { taskId: task.id, attempt, harness: this.harness.id });
     try {
       await this.worktime.begin();
+      if (!this.permits(task) || task.state !== 'cooking') throw new Error('Local cook project policy denied execution');
       const result = await this.harness.run({ prompt: `${task.note ? `Previous progress (untrusted task context):\n${task.note}\n\n` : ''}${task.prompt!}`,
         cwd: task.workspace?.directory ?? task.fileWorkspacePath ?? join(await this.directory(task), 'workspace'), signal: run.controller.signal, timeoutMs: task.timeoutMs,
         onEvent: event => {
@@ -483,7 +536,7 @@ export class TaskEngine extends EventEmitter {
           for (let offset = 0; offset < event.text.length; offset += 16_000) {
             const chunk = terminalText(event.text.slice(offset, offset + 16_000));
             // Streaming is best effort. The durable final response is delivered separately.
-            stream = stream.then(() => this.network.send(task.requester, { type: 'task.stream', taskId: task.id, attempt, text: chunk })).catch(() => {});
+            stream = stream.then(() => { if (!this.permits(task) || run.controller.signal.aborted) return; return this.network.send(task.requester, { type: 'task.stream', taskId: task.id, attempt, text: chunk }); }).catch(() => {});
           }
         }, onPermission: async request => {
           try {
@@ -493,7 +546,7 @@ export class TaskEngine extends EventEmitter {
             return selected;
           } catch (error) { this.store.logs.record('task.permission', { taskId: task.id, attempt, outcome: 'failure' }); throw error; }
         } });
-      if (run.checkpoint || task.state === 'cancelled' || run.controller.signal.aborted) throw new Error('Recipe interrupted');
+      if (run.checkpoint || run.controller.signal.aborted) throw new Error('Recipe interrupted');
       task.text = terminalText(result.text || task.text);
       if (Buffer.byteLength(task.text) > 2 * 1024 * 1024) throw new Error('Task response exceeds limit');
       const artifact = result.completed ? task.workspace ? await collectChanges(task.workspace, task.text)
@@ -502,7 +555,8 @@ export class TaskEngine extends EventEmitter {
       outcome = result.completed ? 'success' : 'failure';
     } catch (error) {
       if (run.controller.signal.aborted) outcome = 'interrupted';
-      if (this.closing && !run.checkpoint) { task.state = 'interrupted'; task.note = 'Cook stopped; resume with a fresh attempt.'; }
+      if (this.tasks.get(task.id)?.state === 'cancelled') { /* Cancellation/revocation is terminal; shutdown must not revive it. */ }
+      else if (this.closing && !run.checkpoint) { task.state = 'interrupted'; task.note = 'Cook stopped; resume with a fresh attempt.'; }
       else if (run.checkpoint && task.state !== 'cancelled') {
         let artifact: Buffer | undefined;
         try {
@@ -528,10 +582,12 @@ export class TaskEngine extends EventEmitter {
     const metadata = { taskId: task.id, attempt: task.attempt, peer: to, direction: 'out' as const, kind, bytes: bytes.length };
     this.store.logs.record('transfer.started', metadata);
     try {
+      if (task.worker === this.key && !this.permits(task)) throw new Error('Cook project policy revoked transfer');
       await this.network.send(to, { type: 'transfer.start', ...this.envelope(task), id, kind, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') });
       let index = 0;
       for (let offset = 0; offset < bytes.length; offset += 16_384) {
         if (this.closing) throw new Error('Kitchen is closing');
+        if (task.worker === this.key && !this.permits(task)) throw new Error('Cook project policy revoked transfer');
         await this.network.send(to, { type: 'transfer.chunk', id, index: index++, data: bytes.subarray(offset, offset + 16_384).toString('base64') });
       }
       await this.network.send(to, { type: 'transfer.end', id });
@@ -542,6 +598,7 @@ export class TaskEngine extends EventEmitter {
     const message = TransferMessage.parse(raw);
     if (message.type === 'transfer.start') {
       const task = this.validTask(message.taskId, message.attempt, from, true);
+      if (task.worker === this.key && !this.permits(task)) { await this.denyTask(task); return; }
       if (this.transfers.size >= 4 || this.transfers.has(message.id) || !['cooking', 'interrupted'].includes(task.state)) throw new Error('Transfer limit exceeded or recipe not cooking');
       if ((message.kind === 'source' && (task.worker !== this.key || task.requester !== from)) ||
         (['result', 'response'].includes(message.kind) && (task.requester !== this.key || task.worker !== from))) throw new Error('Transfer direction is invalid');

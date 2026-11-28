@@ -29,7 +29,7 @@ test('requester loss never aborts work; completed response survives both peers r
     finish({text:'Complete response while requester was away.',completed:true,stopReason:'end_turn'});
     await until(()=>b.tasks.get(task.id)!.delivery!==undefined); assert.equal(b.tasks.get(task.id)!.delivery!.acknowledged,false);
     await b.stop();
-    a=new TaskEngine(s.nets[0]!,s.stores[0]!,a.harness,options()); b=new TaskEngine(s.nets[1]!,s.stores[1]!,b.harness,options()); s.engines[0]=a; s.engines[1]=b;
+    a=new TaskEngine(s.nets[0]!,s.stores[0]!,a.harness,{...options(),projectPolicy:a.projectPolicy}); b=new TaskEngine(s.nets[1]!,s.stores[1]!,b.harness,{...options(),projectPolicy:b.projectPolicy}); s.engines[0]=a; s.engines[1]=b;
     await a.start(); await b.start(); reconnect(s.nets[0]!,s.nets[1]!);
     await until(()=>a.tasks.get(task.id)!.state==='done' && b.tasks.get(task.id)!.delivery!.acknowledged);
     assert.equal(a.tasks.get(task.id)!.text,'Complete response while requester was away.'); assert.equal(s.calls(),1); assert.equal(aborted,false);

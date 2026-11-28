@@ -18,6 +18,8 @@ test('manual acceptance protects prompts; only participants stream answers; stal
     const [a, b] = s.engines as [TaskEngine, TaskEngine, TaskEngine];
     const task = await a.submit('PRIVATE_PROMPT', { worker: b.key });
     await until(() => b.tasks.has(task.id)); assert.equal(s.calls(), 0); assert.equal(b.tasks.get(task.id)!.prompt, undefined);
+    await s.nets[2]!.send(a.key, { type: 'task.policy.denied', taskId: task.id, attempt: task.attempt });
+    await a.checkHealth(); assert.equal(task.state, 'offered', 'A third peer cannot forge the assigned cook’s policy denial');
     assert.ok(!JSON.stringify(s.nets[2]!.messages).includes('PRIVATE_PROMPT'));
     await b.accept(task.id); await until(() => a.tasks.get(task.id)!.state === 'done');
     assert.equal(a.tasks.get(task.id)!.text, 'PRIVATE_ANSWER'); assert.equal(s.calls(), 1);
@@ -42,7 +44,7 @@ test('code handoff carries partial files into a fresh session and leaves the req
     await writeFile(join(repo, 'base.txt'), 'base'); await git(repo, ['add', '.']);
     await git(repo, ['-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '--quiet', '-m', 'base']);
     const [a, b, c] = s.engines as [TaskEngine, TaskEngine, TaskEngine];
-    const task = await a.submit('Write two files', { repository: repo, worker: b.key });
+    const task = await a.submit('Write two files', { repository: repo, projectId: 'fixture', worker: b.key });
     await until(() => b.tasks.has(task.id)); await b.accept(task.id); await until(() => run === 1 && b.tasks.get(task.id)!.text.length > 0);
     const oldAttempt = task.attempt; await a.handoff(task.id); await until(() => a.tasks.get(task.id)!.state === 'queued');
     assert.notEqual(task.attempt, oldAttempt); assert.ok(task.checkpointPath);

@@ -1,9 +1,11 @@
 import { z } from 'zod';
+import { ProjectIdSchema } from './project-policy.js';
 const Key = z.string().regex(/^[a-f0-9]{64}$/);
 const Base = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
 export const TaskSchema = z.object({
   id: z.string().uuid(), attempt: z.string().uuid(), requester: Key, worker: Key.optional(),
   kind: z.enum(['question', 'code', 'files']), title: z.string().max(120), shareTitle: z.boolean(),
+  projectId: ProjectIdSchema.optional(),
   state: z.enum(['queued', 'offered', 'cooking', 'done', 'declined', 'cancelled', 'interrupted', 'failed']),
   createdAt: z.string().datetime(), updatedAt: z.string().datetime(),
   prompt: z.string().max(131_072).optional(), text: z.string().max(2 * 1024 * 1024), note: z.string().max(32_768),
@@ -20,10 +22,12 @@ export type Task = z.infer<typeof TaskSchema>;
 const Envelope = { taskId: z.string().uuid(), attempt: z.string().uuid() };
 export const TaskMessage = z.discriminatedUnion('type', [
   z.object({ type: z.literal('task.offer'), ...Envelope, kind: z.enum(['question', 'code', 'files']), title: z.string().max(120),
+    projectId: ProjectIdSchema.optional(),
     baseCommit: Base.optional(), createdAt: z.string().datetime(), timeoutMs: z.number().int().min(100).max(3_600_000) }).strict(),
   z.object({ type: z.literal('task.claim'), ...Envelope }).strict(),
   z.object({ type: z.literal('task.accept'), ...Envelope }).strict(),
   z.object({ type: z.literal('task.decline'), ...Envelope }).strict(),
+  z.object({ type: z.literal('task.policy.denied'), ...Envelope }).strict(),
   z.object({ type: z.literal('task.payload'), ...Envelope, prompt: z.string().max(131_072), checkpoint: z.boolean(), note: z.string().max(32_768) }).strict(),
   z.object({ type: z.literal('task.stream'), ...Envelope, text: z.string().max(65_536) }).strict(),
   z.object({ type: z.literal('task.result'), ...Envelope, text: z.string().max(131_072), completed: z.boolean(), artifact: z.boolean(), note: z.string().max(4096), digest: Key.optional() }).strict(),

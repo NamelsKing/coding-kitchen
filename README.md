@@ -110,6 +110,7 @@ Press **n** to type a question at the bottom. Coding recipes use a clean committ
 
 ```text
 /repo /absolute/path/to/my-project
+/project parser
 /title Fix empty-input handling
 Fix the parser when the input is empty. Add a regression test.
 ```
@@ -188,8 +189,36 @@ locally. Delivery retries on reconnection and after restart until acknowledged.
 Retries do not duplicate results, and superseded attempts cannot replace current
 work. Membership revocation is separate from liveness and stops unauthorized
 activity immediately. Restarting an interrupted model run never silently resumes it.
-Kitchen wire protocol is **v2**; upgrade all peers together. Existing saved settings
+Kitchen wire protocol is **v3**; upgrade all peers together. Existing saved settings
 and code artifacts remain readable.
+
+## Cook project policy
+
+Incoming work is **denied by default**, including after upgrading older settings.
+Kitchen admission permits communication; each cook separately approves work.
+Code grants match both the authenticated requester's key and an opaque project
+ID. IDs are labels, never paths on the cook's machine. The source still arrives
+as an untrusted snapshot in a fresh task workspace.
+
+On the cook, using the requester's displayed key:
+
+```text
+/project allow REQUESTER_KEY parser
+/questions REQUESTER_KEY on
+/file-tasks REQUESTER_KEY on
+/projects
+/project deny REQUESTER_KEY parser
+```
+
+On the requester, `/repo PATH` plus `/project parser` selects the outgoing Code
+project. Granting `parser` does not grant Questions/Files or another requester's
+`parser` task. A requester can mislabel its code; an ID is not content attestation.
+The label stays in the private offer, outside shared status fanout.
+
+Local revocation stops affected work, suppresses later input/output and notifies
+the requester. It cannot erase bytes already received. Rules persist locally and
+cannot be changed by a peer or task. **A grant never enables unsandboxed execution**;
+the isolation/authentication backend remains required work.
 
 ## Privacy and trust
 
@@ -209,9 +238,10 @@ and code artifacts remain readable.
   one active kitchen per state directory. Keep that directory private.
 - A task folder, system prompt and CLI permission dialog are **not** an OS
   sandbox. Production ACP launch is currently blocked without a trusted local
-  isolation backend. Whole-process confinement, cook-owned project allowlists
-  and extensive adversarial verification are required before live execution or
-  release. Revocation cannot erase plaintext a teammate already received.
+  isolation backend. Cook-owned project rules are implemented above; verified
+  execution/auth isolation and extensive adversarial verification remain required
+  before live execution or release. Revocation cannot erase plaintext a teammate
+  already received.
 - Governance is deliberately simple: one durable ballot per epoch. Split votes
   or an absent majority can stall membership changes; conflicting valid
   certificates freeze governance. There is no automatic quorum reduction or

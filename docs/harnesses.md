@@ -1,7 +1,8 @@
 # Harnesses and allowances
 
-**Live execution is disabled pending a verified OS-isolation backend and
-cook-owned project policy.** Adapter support below does not establish sandbox
+**Live execution is disabled pending a verified isolation/authentication backend.**
+Cook-owned project rules are implemented; a grant does not enable execution.
+Adapter support below does not establish sandbox
 coverage. A default `AcpHarness` has `executionReady === false` and refuses to
 launch. No task prompt or unsafe CLI flag can enable it.
 

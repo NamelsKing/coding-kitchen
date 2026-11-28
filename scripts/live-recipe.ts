@@ -19,9 +19,10 @@ const invite = createInvite(requesterStore.identity, 'Synthetic live validation'
 const admit = membership.propose(requesterStore.identity, { type: 'admit', member: { key: workerStore.identity.key, name: 'Cook' } });
 membership.commit(membership.certify(admit, [await membership.vote(requesterStore.identity, admit, true, async () => {})]));
 const real = await defaultHarness('codex');
-const quotaFree: Harness = { id: real.id, run: task => real.run(task), async allowance() { return unknownAllowance('Not read during this coding check.'); } };
+const quotaFree: Harness = { id: real.id, executionReady: real.executionReady, run: task => real.run(task), async allowance() { return unknownAllowance('Not read during this coding check.'); } };
 const sessions = [requesterStore, workerStore].map(store => new KitchenSession(store, {
   version: 1, name: store === requesterStore ? 'Requester' : 'Cook', harness: 'codex', auto: false, discloseAllowance: false,
+  projectPolicy: { version: 1, rules: [{ requester: requesterStore.identity.key, projects: ['synthetic-addition'], questions: false, files: false }] },
   invite, history: membership.history, ballots: {}, frozen: false,
 }, quotaFree, { network: { dht: net.createNode({ firewalled: false }) } }));
 const [a, b] = sessions as [KitchenSession, KitchenSession];
@@ -31,13 +32,14 @@ async function until(check: () => boolean, milliseconds = 15_000): Promise<void>
   while (!check()) { if (Date.now() >= end) throw new Error('Live recipe deadline exceeded'); await new Promise(resolve => setTimeout(resolve, 50)); }
 }
 try {
+  if (!real.executionReady) throw new Error('Live check blocked: configure and verify the isolation/authentication backend first.');
   const source = join(root, 'source'); await mkdir(source);
   await git(source, ['init', '--quiet', '--initial-branch=main']);
   await writeFile(join(source, 'calculator.ts'), 'export function add(a: number, b: number): number { return a - b; }\n');
   await git(source, ['add', '.']); await git(source, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@localhost', 'commit', '--quiet', '-m', 'Synthetic source']);
   await Promise.all(sessions.map(s => s.start())); await until(() => a.network.isConnected(workerStore.identity.key));
   const task = await a.engine.submit('Fix add in calculator.ts: it currently subtracts. It must return the sum. Only edit this single file. Do not run shell commands, install packages, read credentials or access the network. Reply briefly when done.',
-    { repository: source, worker: workerStore.identity.key, title: 'Fix synthetic addition', timeoutMs: 90_000 });
+    { repository: source, projectId: 'synthetic-addition', worker: workerStore.identity.key, title: 'Fix synthetic addition', timeoutMs: 90_000 });
   await until(() => b.engine.tasks.has(task.id)); await b.engine.accept(task.id);
   await until(() => ['done', 'failed', 'interrupted'].includes(task.state), 110_000);
   if (task.state !== 'done' || !task.resultPath || !task.baseCommit) throw new Error(`Live task ${task.state}: ${task.note}. ${notices.join('; ')}`);

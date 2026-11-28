@@ -3,7 +3,7 @@
 Build first, then import from the local package. The public entrypoint exports
 `KitchenStore`, `KitchenSession`, `TaskEngine`, `Membership`, `AcpHarness`,
 allowance helpers and archive/workspace functions. Protocol and persisted state
-use wire protocol v2, settings v1 and code artifacts v1 (Files artifacts v2); this early API can change before a stable release.
+use wire protocol v3, settings v1 and code artifacts v1 (Files artifacts v2); this early API can change before a stable release.
 
 ```ts
 import {
@@ -34,7 +34,7 @@ console.log(recipe.id);
 // When finished with this process: await session.stop().
 ```
 
-`engine.submit(prompt, { repository, kind, worker, title, shareTitle, timeoutMs })`
+`engine.submit(prompt, { repository, projectId, kind, worker, title, shareTitle, timeoutMs })`
 creates a question, committed-source Code task, or independent `kind: "files"` task. `offer`, `accept`, `decline`,
 `claim`, `cancel` and `handoff` mirror the dashboard. `tasks` holds private local
 recipes; `statuses` holds only public-within-kitchen metadata. Listen for `change`,
@@ -50,8 +50,8 @@ The invite is a team secret; never log it to a public service.
 
 Production ACP execution fails closed without a trusted local `SandboxLauncher`.
 Default adapters have `executionReady === false` and reject work before spawning
-an agent. A full OS-isolation/authentication backend and cook-owned project policy
-remain required work; there is no public unsafe launch switch. Do not substitute
+an agent. A verified OS-isolation/authentication backend remains required work;
+cook-owned project policy is implemented below. There is no public unsafe launch switch. Do not substitute
 a plain host `spawn` or a changed working directory for that boundary.
 
 The launcher is supplied by trusted local integration code, never through task
@@ -98,6 +98,38 @@ response bytes, artifact bytes and completion metadata. Offer/ready/receipt
 messages allow idempotent retry and preserve final results when either process
 restarts. Interrupted execution itself is never automatically resumed. Private
 pings use nonces and consecutive misses; public presence is only a scheduling hint.
+
+## Cook project policy
+
+New and legacy settings default to no incoming grants. On the cook, use
+`session.setProjectPolicy(policy)` to commit a strict local rule set before
+activating it. `engine.projectPolicy` returns a defensive copy; direct engine
+integrations must pass `EngineOptions.projectPolicy` and persist local changes.
+Policy input is never read from network configuration or prompt text.
+
+```ts
+import { denyAllProjects, editProjectRule } from 'coding-kitchen';
+const policy = editProjectRule(denyAllProjects(), requesterKey, rule => {
+  rule.projects = ['parser'];
+  rule.questions = true;
+  rule.files = false;
+});
+await session.setProjectPolicy(policy);
+// On the requester:
+await session.engine.submit('Fix empty input', {
+  repository: '/absolute/local/repo', projectId: 'parser', worker: cookKey,
+});
+```
+
+The authenticated requester key and ID must match the cook's Code rule.
+Questions/Files use separate per-requester flags. IDs contain 1–64 lowercase
+letters/numbers/dots/underscores/hyphens and cannot select a host folder. Their
+contents are still untrusted; labels do not prove repository provenance.
+Policy is checked on offers, acceptance, input, execution and result delivery.
+Revocation aborts affected work before network waits and blocks late messages.
+It cannot retract data already sent. Old saved records remain readable; wire v2
+peers cannot silently omit v3 controls. Runtime isolation is a separate mandatory
+gate: policy approval alone never makes `executionReady` true.
 
 ## Operational logging
 

@@ -16,6 +16,7 @@ export interface DashboardView {
   notice: string; repository: string | null; selected: string | null; permission: string | null;
   inviteCode: string; titleShared: boolean; fixture?: boolean; destinationName?: string | null;
   dailyHours?: number | null; hours?: string; autoReassign?: boolean; executionReady?: boolean; taskMode?: string;
+  projectId?: string; projectPolicySummary?: string;
 }
 export const taskRows = (view: DashboardView, panel: Panel): RecipeView[] => view.recipes.filter(r => r.direction === panel);
 export function sessionView(session: KitchenSession, notice = '', repository: string | null = null, selected: string | null = null, titleShared = false, taskMode = 'question'): DashboardView {
@@ -38,6 +39,7 @@ export function sessionView(session: KitchenSession, notice = '', repository: st
     harness: engine.harness.id, auto: engine.auto, discloseAllowance: engine.discloseAllowance,
     dailyHours: engine.worktime?.limitHours ?? null, hours: budget ? `${(budget.usedMs / 3_600_000).toFixed(1)} h used · ${budget.limitHours === null ? 'unlimited' : `${budget.limitHours} h/day`}` : 'Unlimited',
     autoReassign: engine.autoReassign ?? false, executionReady: engine.harness.executionReady !== false, taskMode,
+    projectPolicySummary: engine.projectPolicy?.rules.length ? `${engine.projectPolicy.rules.length} requester rules` : 'Deny all · no grants',
     quota: allowance == null ? 'allowance unknown' : `${allowance}% left · ${engine.discloseAllowance ? 'shared' : 'private'}`,
     cooks: session.membership.state.members.map(cook => {
       const peer = engine.cooks.get(cook.key), online = session.network.isConnected(cook.key) && peer && Date.now() - peer.received < 90_000;

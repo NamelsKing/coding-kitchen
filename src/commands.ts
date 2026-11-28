@@ -8,10 +8,11 @@ import { terminalText } from './harness.js';
 import type { PermissionGate } from './ui.js';
 import type { Screen } from './view.js';
 import { AUDIT_COMMANDS, type AuditMetadata } from './logging.js';
+import { editProjectRule, ProjectIdSchema } from './project-policy.js';
 
-export interface CommandResult { notice?: string; repository?: string | null; selected?: string | null; titleShared?: boolean; destinationName?: string | null; screen?: Screen; taskMode?: 'question' | 'code' | 'files' }
+export interface CommandResult { notice?: string; repository?: string | null; projectId?: string; selected?: string | null; titleShared?: boolean; destinationName?: string | null; screen?: Screen; taskMode?: 'question' | 'code' | 'files' }
 
-export const COMMAND_HELP = '/help · /config · /logs · /invite · /to COOK|auto · /accept ID · /decline ID · /claim ID · /offer ID COOK · /show ID · /cancel ID · /handoff ID · /repo PATH · /question · /files · /export ID NEW_DIRECTORY · /hours unlimited|0–24 · /recovery manual|auto · /title TEXT · /share-title on|off · /auto on|off · /limits on|off · /harness codex|claude|cursor|pi · /admit KEY · /suggest KEY NAME · /remove KEY · /lock · /vote ID yes|no · /apply ID yes · /pr ID yes · /refresh · /usage · /quit';
+export const COMMAND_HELP = '/help · /config · /logs · /invite · /to COOK|auto · /accept ID · /decline ID · /claim ID · /offer ID COOK · /show ID · /cancel ID · /handoff ID · /repo PATH · /project ID · /project allow|deny KEY ID · /projects · /questions KEY on|off · /file-tasks KEY on|off · /question · /files · /export ID NEW_DIRECTORY · /hours unlimited|0–24 · /recovery manual|auto · /title TEXT · /share-title on|off · /auto on|off · /limits on|off · /harness codex|claude|cursor|pi · /admit KEY · /suggest KEY NAME · /remove KEY · /lock · /vote ID yes|no · /apply ID yes · /pr ID yes · /refresh · /usage · /quit';
 export function uniqueId(prefix: string | undefined, ids: Iterable<string>): string {
   if (!prefix || prefix.length < 4) throw new Error('Use at least four characters of the displayed ID/key');
   const matches = [...ids].filter(id => id.startsWith(prefix));
@@ -20,12 +21,13 @@ export function uniqueId(prefix: string | undefined, ids: Iterable<string>): str
 const toggle = (word?: string): boolean => { if (!['on', 'off'].includes(word ?? '')) throw new Error('Choose on or off'); return word === 'on'; };
 export function commandHandler(session: KitchenSession, gate: PermissionGate, quit: () => void) {
   let files = false;
-  let repository: string | null = null, title: string | undefined, shareTitle = false, destination: string | undefined;
+  let repository: string | null = null, title: string | undefined, shareTitle = false, destination: string | undefined, projectId: string | undefined;
   const execute = async (line: string): Promise<CommandResult> => {
     const engine = session.engine;
     if (!line.trim()) return {};
     if (!line.startsWith('/')) {
-      const task = await engine.submit(line, { ...(repository ? { repository } : {}), ...(files ? { kind: 'files' as const } : {}), ...(title ? { title } : {}), ...(destination ? { worker: destination } : {}), shareTitle }); title = undefined;
+      if (repository && !projectId) throw new Error('Choose /project ID before sending a Code task. The cook must approve that ID for your key.');
+      const task = await engine.submit(line, { ...(repository ? { repository, projectId: projectId! } : {}), ...(files ? { kind: 'files' as const } : {}), ...(title ? { title } : {}), ...(destination ? { worker: destination } : {}), shareTitle }); title = undefined;
       return { selected: task.id, notice: `Recipe ${task.id.slice(0, 8)} ${task.state}.` };
     }
     const [command, ...args] = line.trim().split(/\s+/);
@@ -38,6 +40,20 @@ export function commandHandler(session: KitchenSession, gate: PermissionGate, qu
       return { destinationName: name, notice: `Next tasks go to ${name}. Use /to auto for automatic selection.` };
     }
     if (command === '/help') return { screen: 'help', notice: 'Keyboard controls and commands.' };
+    if (command === '/projects') return { notice: engine.projectPolicy.rules.length ? engine.projectPolicy.rules.map(rule => `${rule.requester.slice(0, 8)}: code [${rule.projects.join(', ') || 'none'}], questions ${rule.questions ? 'on' : 'off'}, files ${rule.files ? 'on' : 'off'}`).join(' · ') : 'No incoming grants. /project allow KEY ID · /questions KEY on · /file-tasks KEY on. Membership alone never grants work.' };
+    if (command === '/project') {
+      if (args.length === 1 && !['allow', 'deny'].includes(args[0]!)) { projectId = ProjectIdSchema.parse(args[0]); return { projectId, notice: `Outgoing Code project: ${projectId}. This does not grant any cook access.` }; }
+      if (args.length !== 3 || !['allow', 'deny'].includes(args[0] ?? '')) throw new Error('Use /project ID or /project allow|deny REQUESTER_KEY ID');
+      const peer = cook(args[1]), id = ProjectIdSchema.parse(args[2]);
+      await session.setProjectPolicy(editProjectRule(engine.projectPolicy, peer, rule => { rule.projects = args[0] === 'allow' ? [...new Set([...rule.projects, id])] : rule.projects.filter(project => project !== id); }));
+      return { notice: `${args[0] === 'allow' ? 'Allowed' : 'Revoked'} Code project ${id} for ${peer.slice(0, 8)}. Questions/Files keep separate permissions.` };
+    }
+    if (command === '/questions' || command === '/file-tasks') {
+      if (args.length !== 2) throw new Error('Use /questions KEY on|off or /file-tasks KEY on|off');
+      const peer = cook(args[0]), enabled = toggle(args[1]);
+      await session.setProjectPolicy(editProjectRule(engine.projectPolicy, peer, rule => { if (command === '/questions') rule.questions = enabled; else rule.files = enabled; }));
+      return { notice: `${command === '/questions' ? 'Questions' : 'Files tasks'} ${enabled ? 'allowed' : 'revoked'} for ${peer.slice(0, 8)}.` };
+    }
     if (command === '/logs') {
       const p = session.store.logs.policy;
       return { notice: `Private operational logs: ${session.store.logs.root} · ${p.retentionDays} days · ${p.maxFileBytes} bytes/${p.maxLines} lines per file · ${p.maxFiles} files/${p.maxTotalBytes} bytes total. No task content.` };

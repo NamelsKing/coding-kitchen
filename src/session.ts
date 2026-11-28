@@ -6,6 +6,7 @@ import { KitchenNetwork, type NetworkOptions, type PublicControl } from './netwo
 import { KitchenStore, type Settings } from './store.js';
 import { defaultHarness, unknownAllowance, type Harness } from './harness.js';
 import { TaskEngine, type EngineOptions } from './engine.js';
+import { ProjectPolicySchema, denyAllProjects, type ProjectPolicy } from './project-policy.js';
 
 const Pending = z.object({ proposal: ProposalSchema, votes: z.array(VoteSchema).max(128) });
 export class KitchenSession extends EventEmitter {
@@ -13,12 +14,13 @@ export class KitchenSession extends EventEmitter {
   readonly joining = new Map<PeerKey, string>();
   readonly proposals = new Map<string, { proposal: Proposal; votes: Vote[] }>();
   private serial = Promise.resolve();
+  private persistence = Promise.resolve();
   constructor(readonly store: KitchenStore, readonly settings: Settings, harness: Harness, options: { network?: NetworkOptions; engine?: EngineOptions } = {}) {
     super();
     store.logs.on('warning', message => this.emit('notice', message));
     this.membership = new Membership(settings.invite, settings.history, settings.ballots, settings.frozen);
     this.network = new KitchenNetwork(store.identity, this.membership, options.network, () => this.persist());
-    this.engine = new TaskEngine(this.network, store, harness, { auto: settings.auto, discloseAllowance: settings.discloseAllowance, dailyHours: settings.dailyHours ?? null, autoReassign: settings.autoReassign ?? false, ...(settings.cookTimeZone ? { timeZone: settings.cookTimeZone } : {}), ...options.engine });
+    this.engine = new TaskEngine(this.network, store, harness, { auto: settings.auto, discloseAllowance: settings.discloseAllowance, dailyHours: settings.dailyHours ?? null, autoReassign: settings.autoReassign ?? false, projectPolicy: settings.projectPolicy ?? denyAllProjects(), ...(settings.cookTimeZone ? { timeZone: settings.cookTimeZone } : {}), ...options.engine });
     this.network.on('join-request', ({ key, name }: { key: string; name: string }) => { store.logs.record('peer.join', { peer: key }); if (this.joining.size < 128) this.joining.set(key, name); this.emit('change'); });
     this.network.on('warning', error => { store.logs.record('network.warning'); this.emit('notice', error.message); });
     this.network.on('audit', data => store.logs.record('network.rejected', data));
@@ -33,10 +35,14 @@ export class KitchenSession extends EventEmitter {
   }
   private savedSettings = '';
   private savedMembership = '';
-  async persist(ballots = this.membership.savedBallots): Promise<void> {
+  persist(ballots = this.membership.savedBallots): Promise<void> {
+    const next = this.persistence.then(() => this.persistNow(ballots)); this.persistence = next.catch(() => {}); return next;
+  }
+  private async persistNow(ballots: Record<string, string>): Promise<void> {
     this.settings.history = this.membership.history; this.settings.ballots = ballots; this.settings.frozen = this.membership.frozen;
     this.settings.dailyHours = this.engine.worktime.limitHours; this.settings.cookTimeZone = this.engine.worktime.timeZone; this.settings.autoReassign = this.engine.autoReassign;
     this.settings.auto = this.engine.auto; this.settings.discloseAllowance = this.engine.discloseAllowance;
+    this.settings.projectPolicy = this.engine.projectPolicy;
     await this.store.saveSettings(this.settings);
     const safe = { harness: this.settings.harness, auto: this.settings.auto, discloseAllowance: this.settings.discloseAllowance, dailyHours: this.settings.dailyHours ?? null, autoReassign: this.settings.autoReassign ?? false };
     const value = JSON.stringify(safe);
@@ -105,6 +111,15 @@ export class KitchenSession extends EventEmitter {
   async setHarness(id: Settings['harness']): Promise<void> {
     if ([...this.engine.tasks.values()].some(task => task.worker === this.store.identity.key && ['offered', 'cooking'].includes(task.state))) throw new Error('Finish or decline current work before switching harness');
     this.engine.harness = await defaultHarness(id); this.settings.harness = id; await this.persist(); await this.engine.refreshAllowance();
+  }
+  setProjectPolicy(policy: ProjectPolicy): Promise<void> {
+    const value = ProjectPolicySchema.parse(policy);
+    // Commit the local choice before installing it; an I/O failure cannot silently grant work.
+    const next = this.persistence.then(async () => {
+      await this.store.saveSettings({ ...this.settings, projectPolicy: value });
+      this.settings.projectPolicy = value; await this.engine.setProjectPolicy(value);
+    });
+    this.persistence = next.catch(() => {}); return next;
   }
   async stop(): Promise<void> {
     this.store.logs.record('session.stopping');

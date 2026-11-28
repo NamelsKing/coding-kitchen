@@ -9,6 +9,7 @@ import { KitchenSession } from '../../src/session.js';
 import { createInvite } from '../../src/membership.js';
 import { unknownAllowance, type Harness } from '../../src/harness.js';
 import { git } from '../../src/workspace.js';
+import { fixturePolicy } from '../support/engine.js';
 
 async function until(check: () => boolean): Promise<void> {
   const deadline = Date.now() + 10_000;
@@ -24,7 +25,7 @@ test('three real local peers admit cooks, return private code, and revoke the cr
     await writeFile(join(task.cwd, 'answer.txt'), 'PRIVATE_CODE_SENTINEL'); task.onEvent({ type: 'text', text: 'PRIVATE_RESPONSE_SENTINEL' });
     return { text: 'PRIVATE_RESPONSE_SENTINEL', stopReason: 'end_turn', completed: true };
   } };
-  const sessions = stores.map((store, i) => new KitchenSession(store, { version: 1, name: String(i), harness: 'codex', auto: false, discloseAllowance: false, invite, history: [], ballots: {}, frozen: false }, harness, { network: { dht: net.createNode({ firewalled: false }) } }));
+  const sessions = stores.map((store, i) => new KitchenSession(store, { version: 1, name: String(i), harness: 'codex', auto: false, discloseAllowance: false, projectPolicy: fixturePolicy(stores.map(s => s.identity.key)), invite, history: [], ballots: {}, frozen: false }, harness, { network: { dht: net.createNode({ firewalled: false }) } }));
   const [a, b, c] = sessions as [KitchenSession, KitchenSession, KitchenSession];
   const notices: string[] = []; sessions.forEach(s => s.on('notice', note => notices.push(note)));
   const observed: unknown[] = []; c.network.on('private', event => observed.push(event)); c.network.on('control', event => observed.push(event));
@@ -39,7 +40,12 @@ test('three real local peers admit cooks, return private code, and revoke the cr
     const repo = join(root, 'source'); await mkdir(repo); await git(repo, ['init', '--quiet']);
     await writeFile(join(repo, 'base.txt'), 'original'); await git(repo, ['add', '.']);
     await git(repo, ['-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '--quiet', '-m', 'base']);
-    const task = await a.engine.submit('PRIVATE_PROMPT_SENTINEL', { repository: repo, worker: b.store.identity.key });
+    await b.setProjectPolicy(fixturePolicy([a.store.identity.key]));
+    const blocked = await c.engine.submit('UNAUTHORIZED_PRIVATE_PROMPT', { repository: repo, projectId: 'fixture', worker: b.store.identity.key });
+    await until(() => blocked.state === 'declined'); assert.equal(calls, 0); assert(!b.engine.tasks.has(blocked.id));
+    // C now becomes a passive observer of A's separate, permitted task.
+    observed.length = 0;
+    const task = await a.engine.submit('PRIVATE_PROMPT_SENTINEL', { repository: repo, projectId: 'fixture', worker: b.store.identity.key });
     await until(() => b.engine.tasks.has(task.id)); assert.equal(calls, 0); await b.engine.accept(task.id);
     await until(() => task.state === 'done'); assert.equal(calls, 1); assert.ok(task.stagedPath);
     await assert.rejects(readFile(join(repo, 'answer.txt')));

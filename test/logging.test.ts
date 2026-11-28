@@ -19,7 +19,11 @@ async function fixture(options: LogOptions = {}) {
 }
 async function contents(path: string) {
   const names = (await readdir(path)).filter(n => n.endsWith('.jsonl')).sort();
-  return Promise.all(names.map(async name => ({ name, text: await readFile(join(path, name), 'utf8'), info: await stat(join(path, name)) })));
+  const files = await Promise.all(names.map(async name => {
+    try { return { name, text: await readFile(join(path, name), 'utf8'), info: await stat(join(path, name)) }; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; }
+  }));
+  return files.filter((file): file is NonNullable<typeof file> => file !== null);
 }
 async function events(path: string): Promise<any[]> { return (await contents(path)).flatMap(file => file.text.trim().split('\n').filter(Boolean).map(line => JSON.parse(line))); }
 

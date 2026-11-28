@@ -8,6 +8,9 @@ import { createInvite, Membership } from '../../src/membership.js';
 import { git } from '../../src/workspace.js';
 import { unknownAllowance, type Harness, type HarnessTask } from '../../src/harness.js';
 import type { PublicControl } from '../../src/network.js';
+import type { ProjectPolicy } from '../../src/project-policy.js';
+
+export function fixturePolicy(keys: string[]): ProjectPolicy { return { version: 1, rules: keys.map(requester => ({ requester, projects: ['fixture'], questions: true, files: true })) }; }
 
 export async function until(check: () => boolean, ms = 8000): Promise<void> {
   const end = Date.now() + ms;
@@ -39,7 +42,7 @@ export async function setup(run: (task: HarnessTask) => ReturnType<Harness['run'
   for (const net of nets) for (const other of nets) if (net !== other) net.links.set(other.identity.key, other);
   let calls = 0;
   const harness: Harness = { id: 'custom', async allowance() { return unknownAllowance(); }, async run(task) { calls++; return run(task); } };
-  const engines = stores.map((store, i) => new TaskEngine(nets[i]!, store, harness, { auto, ...options(i) }));
+  const engines = stores.map((store, i) => new TaskEngine(nets[i]!, store, harness, { auto, projectPolicy: fixturePolicy(stores.filter(s => s !== store).map(s => s.identity.key)), ...options(i) }));
   const notices: string[] = []; engines.forEach(e => e.on('notice', note => notices.push(note)));
   await Promise.all(engines.map(e => e.start()));
   // Every listener must be registered before the initial scheduling snapshot.

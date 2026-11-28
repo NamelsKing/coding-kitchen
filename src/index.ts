@@ -13,3 +13,4 @@ export { exportTaskResult } from './results.js';
 export { Worktime, type WorktimeSnapshot } from './worktime.js';
 export { type SandboxLauncher, type AcpCommand } from './harness.js';
 export { AuditLog, DEFAULT_LOG_POLICY, type LogPolicy, type LogOptions, type AuditEvent, type AuditMetadata } from './logging.js';
+export { ProjectPolicySchema, ProjectIdSchema, denyAllProjects, projectAllowed, editProjectRule, type ProjectPolicy, type ProjectRule } from './project-policy.js';
