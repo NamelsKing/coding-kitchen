@@ -1,13 +1,13 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Box, Text, useInput } from 'ink';
+import { Box, Text, useInput, usePaste } from 'ink';
 import { EventEmitter } from 'node:events';
 import type { RequestPermissionRequest } from '@agentclientprotocol/sdk';
 import { terminalText } from './harness.js';
 import type { KitchenSession } from './session.js';
-import { COMPACT_HAT_PIXELS, PixelSprite } from './brand.js';
+import { CHEF_HEAD_PIXELS, PixelSprite } from './brand.js';
 import { sessionView, taskRows, type DashboardView } from './view.js';
 import { editComposer, initialNavigation, navigate, type Navigation } from './navigation.js';
-import { copyText } from './clipboard.js';
+import { copyText, readText } from './clipboard.js';
 import { encodeInvite } from './membership.js';
 import type { CommandResult } from './commands.js';
 import { activeRecipe, outputWindow, recipeOutput, reconcileNavigation, rowWindow, tableHeight, terminalLayout } from './viewport.js';
@@ -78,8 +78,8 @@ export function Dashboard({ view, navigation = initialNavigation(), input = '', 
   const actions = nav.screen !== 'dashboard' ? 'Esc back · / commands' : nav.panel === 'cooks' ? cookActions : selectedTask?.state === 'offered' && nav.panel === 'incoming' ? 'a accept · d decline' : selectedTask?.state === 'available' ? 'c claim task' : selectedTask?.state === 'done' && nav.panel === 'outgoing' && selectedTask.kind === 'code' ? '/apply ID yes after review · /pr ID yes after local tests' : nav.panel === 'outgoing' ? 'o assign cook · h handoff · / for commands' : '/ for task commands';
   return <Box flexDirection="column" width={columns} paddingX={1}>
     <Box marginBottom={1} gap={2}>
-      <PixelSprite pixels={COMPACT_HAT_PIXELS} />
-      <Box flexDirection="column" justifyContent="center" width={columns - 13} height={4}>
+      <PixelSprite pixels={CHEF_HEAD_PIXELS} />
+      <Box flexDirection="column" justifyContent="center" width={columns - 16} height={5}>
         <Box height={1} flexShrink={0} justifyContent="space-between"><Text bold color="yellow">CODING KITCHEN</Text><Text dimColor>v0.1.0 · {view.fixture ? 'TEST FIXTURE' : 'private P2P'}</Text></Box>
         <Box height={1} flexShrink={0}><Text>{view.kitchen} <Text dimColor>· {view.locked ? 'locked / majority votes' : 'setup / creator approval'}</Text></Text></Box>
         <Box height={1} flexShrink={0} justifyContent="space-between"><Text><Text color="green">●</Text> {view.self} · {view.harness} · {view.auto ? 'auto pickup' : 'manual pickup'}</Text><Text dimColor>{view.quota}</Text></Box>
@@ -113,7 +113,7 @@ export function Dashboard({ view, navigation = initialNavigation(), input = '', 
     {view.permission && <Box flexDirection="column" borderStyle="round" borderColor="red" paddingX={1}><Text bold color="red">LOCAL TOOL PERMISSION · /allow once or /deny</Text><Text>{view.permission}</Text></Box>}
     <Text color="cyan" wrap="truncate-end">{actions}</Text>
     <Text dimColor wrap="truncate-end">{view.notice || ' '}</Text>
-    <Text dimColor wrap="truncate-end">{nav.composing ? 'COMPOSER · Enter sends · Esc returns to navigation' : '↑↓ select · PgUp/PgDn page · Home/End · Tab panels · n new'}   {view.repository ? `Code: ${view.repository}` : 'Text question'}{view.destinationName ? ` → ${view.destinationName}` : ''}</Text>
+    <Text dimColor wrap="truncate-end">{nav.composing ? 'COMPOSER · Enter sends · Ctrl+V paste · Esc back' : '↑↓ select · PgUp/PgDn page · Home/End · Tab panels · n new'}   {view.repository ? `Code: ${view.repository}` : 'Text question'}{view.destinationName ? ` → ${view.destinationName}` : ''}</Text>
     <Box borderStyle="round" borderColor={nav.composing ? 'yellow' : 'gray'} paddingX={1}><Text color="yellow">chef ❯ </Text><Text wrap="truncate-end">{interactive && nav.composing ? <>{before}<Text inverse>{at}</Text>{after}</> : input || 'Press n to write a task, / for a command'}</Text></Box>
   </Box>;
 }
@@ -135,7 +135,7 @@ export class PermissionGate extends EventEmitter {
     this.decide?.(option?.optionId ?? null);
   }
 }
-export function LiveDashboard({ session, gate, onCommand }: { session: KitchenSession; gate: PermissionGate; onCommand(command: string): Promise<CommandResult> }): React.JSX.Element {
+export function LiveDashboard({ session, gate, onCommand, clipboardReader = readText }: { session: KitchenSession; gate: PermissionGate; onCommand(command: string): Promise<CommandResult>; clipboardReader?(): Promise<string> }): React.JSX.Element {
   const [, refresh] = useState(0), [nav, setNav] = useState(initialNavigation), [notice, setNotice] = useState(''), [repository, setRepository] = useState<string | null>(null), [selected, setSelected] = useState<string | null>(null), [titleShared, setTitleShared] = useState(false), [destinationName, setDestinationName] = useState<string | null>(null);
   const [size, setSize] = useState(() => ({ columns: process.stdout.columns || 112, rows: process.stdout.rows || 44 }));
   useEffect(() => {
@@ -156,6 +156,8 @@ export function LiveDashboard({ session, gate, onCommand }: { session: KitchenSe
   // Ink refreshes hook subscriptions after rendering. Fast follow-up keys must read
   // the current navigation state rather than the previous listener's closure.
   const navigationRef = useRef(nav), viewRef = useRef(view), sizeRef = useRef(size);
+  const editorRevision = useRef(0);
+  useEffect(() => () => { editorRevision.current++; }, []);
   useLayoutEffect(() => {
     const next = reconcileNavigation(nav, view, terminalLayout(size.rows, size.columns, view.proposals.length));
     navigationRef.current = next; viewRef.current = view; sizeRef.current = size;
@@ -180,7 +182,23 @@ export function LiveDashboard({ session, gate, onCommand }: { session: KitchenSe
       if (result.screen) setNav(current => ({ ...current, screen: result.screen!, revealInvite: false }));
     }).catch(error => setNotice(terminalText((error as Error).message)));
   };
+  const paste = (text: string): void => {
+    editorRevision.current++;
+    if (terminalLayout(sizeRef.current.rows, sizeRef.current.columns).tooSmall) return;
+    const current = navigationRef.current;
+    const base: Navigation = current.composing ? current : { ...current, screen: 'dashboard', composing: true, input: '', cursor: 0 };
+    const result = editComposer(base, text, { name: 'paste' });
+    navigationRef.current = result.navigation; setNav(result.navigation);
+    if (result.notice) setNotice(result.notice);
+  };
+  usePaste(paste);
   useInput((input, key) => {
+    const revision = ++editorRevision.current;
+    if (key.ctrl && input === 'v') {
+      void clipboardReader().then(text => { if (editorRevision.current === revision) paste(text); })
+        .catch(error => { if (editorRevision.current === revision) setNotice(terminalText((error as Error).message)); });
+      return;
+    }
     const current = navigationRef.current;
     const name = key.upArrow ? 'up' : key.downArrow ? 'down' : key.leftArrow ? 'left' : key.rightArrow ? 'right' : key.pageUp ? 'pageup' : key.pageDown ? 'pagedown' : key.home ? 'home' : key.end ? 'end' : key.backspace ? 'backspace' : key.delete ? 'delete' : key.tab ? 'tab' : key.escape ? 'escape' : key.return ? 'enter' : input.length > 1 ? 'paste' : input;
     const currentView = viewRef.current, dimensions = sizeRef.current, layout = terminalLayout(dimensions.rows, dimensions.columns, currentView.proposals.length);

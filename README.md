@@ -65,6 +65,13 @@ Use **Tab / ← →** to choose a panel and **↑ ↓** to select a row. Press *
 write a task, **/** for a command, and **Esc** to return to navigation. Ordinary
 letters never invoke shortcuts while you are typing.
 
+Paste with your terminal’s normal shortcut (**Cmd+V** on macOS, typically
+**Ctrl+Shift+V** on Linux), or **Ctrl+V** to read the local clipboard directly.
+Pasting opens the composer, preserves multiline text and inserts at the cursor;
+**Enter** submits only after you review it. Input is limited to 128 KiB encoded.
+Use terminal selection and its Copy command (**Cmd+C** on macOS) to copy text.
+**Ctrl+C exits the kitchen**; it is not the terminal Copy shortcut.
+
 Task tables show **3–10 rows each**, fitted to terminal height: 5 rows in a
 40-line terminal, 7 at 44 lines, and 10 from 50 lines. The Cooks window also fits
 the available height, up to ten cooks. Each window shows its visible range and

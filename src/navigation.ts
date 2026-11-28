@@ -1,5 +1,6 @@
 import { taskRows, type DashboardView, type Panel, type Screen } from './view.js';
 import { reconcileNavigation, rowWindow } from './viewport.js';
+import { stripVTControlCharacters } from 'node:util';
 export interface Navigation {
   screen: Screen; panel: Panel; rows: Record<Panel, number>; setting: number;
   composing: boolean; input: string; revealInvite: boolean;
@@ -99,7 +100,7 @@ export function editComposer(previous: Navigation, text: string, key: Key): Navi
   else if (key.ctrl && name === 'u') { chars.splice(0, nav.cursor); nav.cursor = 0; }
   else if (key.ctrl && name === 'k') chars.splice(nav.cursor);
   else if (!key.ctrl && !['tab', 'up', 'down'].includes(name ?? '') && text) {
-    const clean = text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, ''), incoming = Array.from(clean);
+    const clean = stripVTControlCharacters(text).replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, ''), incoming = Array.from(clean);
     const next = chars.slice(0, nav.cursor).join('') + clean + chars.slice(nav.cursor).join('');
     if (Buffer.byteLength(JSON.stringify(next)) > 128 * 1024) { result.notice = 'Input exceeds the 128 KiB task limit.'; return result; }
     nav.input = next; nav.cursor += incoming.length; return result;

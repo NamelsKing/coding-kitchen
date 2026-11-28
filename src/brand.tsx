@@ -14,7 +14,11 @@ const hat = [
 for (const [y, row] of ['KKKK', 'K...', 'K...', 'K...', 'KKKK'].entries())
   for (const [x, pixel] of [...row].entries()) if (pixel === 'K') hat[y + 4]![x + 6] = pixel;
 export const HAT_PIXELS = hat.map(row => row.join(''));
-export const COMPACT_HAT_PIXELS = ['..WWWWW..', 'WWWWWWWWW', 'WWWKKKWWW', 'WWWKWWWWW', 'WWWKKKWWW', '..SSSSS..'];
+export const CHEF_HEAD_PIXELS = [
+  '...WWWWWW...', '..WWWWWWWW..', '.WWWWWWWWWW.', '..WWWWWWWW..',
+  '..SSSSSSSS..', '..KPLLLLPK..', '..PLKLLKLP..', '..PPLBBLPP..',
+  '...BPLLPB...', '....BBBB....',
+];
 export const CHEF_PIXELS = [
   ...HAT_PIXELS,
   '...KPLLLLLLPK....', '...KPLKLLKLPK....', '...KPLLLLLLPK....',
