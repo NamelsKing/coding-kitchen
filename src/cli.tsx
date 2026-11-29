@@ -50,7 +50,7 @@ async function main(): Promise<void> {
     branch: { type: 'string' }, remote: { type: 'string' }, local: { type: 'boolean' }, sbx: { type: 'string' } }, allowPositionals: true });
   const [first, value] = parsed.positionals, flags = parsed.values;
   if (flags.help) { console.log(HELP); return; }
-  if (flags.version) { console.log('0.1.0'); return; }
+  if (flags.version) { console.log('0.1.1'); return; }
   let command = first ?? 'start', target = value, cookName = flags.name;
   if (!['start', 'create', 'join', 'invite', 'status', 'runtime', 'project', 'doctor'].includes(command)) throw new Error('Unknown command. Run coding-kitchen --help.');
   const stateRoot = flags.state ?? process.env.CODING_KITCHEN_HOME ?? join(process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share'), 'coding-kitchen');

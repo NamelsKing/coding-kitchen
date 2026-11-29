@@ -1,6 +1,6 @@
 {
   "name": "coding-kitchen",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "A private peer-to-peer task kitchen for small development teams.",
   "type": "module",
   "bin": {

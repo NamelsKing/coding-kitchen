@@ -83,7 +83,7 @@ export function Dashboard({ view, navigation = initialNavigation(), input = '', 
     <Box marginBottom={1} gap={2}>
       <PixelSprite pixels={CHEF_HEAD_PIXELS} />
       <Box flexDirection="column" justifyContent="center" width={columns - 16} height={5}>
-        <Box height={1} flexShrink={0} justifyContent="space-between"><Text bold color="yellow">CODING KITCHEN</Text><Text dimColor>v0.1.0 · {view.fixture ? 'TEST FIXTURE' : 'private P2P'}</Text></Box>
+        <Box height={1} flexShrink={0} justifyContent="space-between"><Text bold color="yellow">CODING KITCHEN</Text><Text dimColor>v0.1.1 · {view.fixture ? 'TEST FIXTURE' : 'private P2P'}</Text></Box>
         <Box height={1} flexShrink={0}><Text>{view.kitchen} <Text dimColor>· {view.locked ? 'locked / majority votes' : 'setup / creator approval'}</Text></Text></Box>
         <Box height={1} flexShrink={0} justifyContent="space-between"><Text><Text color="green">●</Text> {view.self} · {view.harness} · {view.auto ? 'auto pickup' : 'manual pickup'}</Text><Text dimColor>{view.quota}</Text></Box>
         <Box height={1} flexShrink={0}><Text color="cyan">[Tab] Tasks / Cooks    [s] Settings    [i] Invite    [?] Help</Text></Box>

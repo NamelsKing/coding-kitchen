@@ -45,6 +45,7 @@ No npm token or repository secret is required. The publisher is bound to
 3. Tag that commit `vX.Y.Z` matching the package version, and push the tag.
 4. Check the Publish npm workflow, then verify the npm version and provenance.
 
-Only matching stable version tags publish. The release workflow repeats type,
-unit, peer and package checks before publication. Do not add `NPM_TOKEN` or
+Only matching stable version tags publish. An unprivileged job runs type, unit
+and peer checks and packs the release. A separate OIDC job publishes that exact
+tarball with lifecycle scripts disabled. Do not add `NPM_TOKEN` or
 `NODE_AUTH_TOKEN` secrets to this workflow.
