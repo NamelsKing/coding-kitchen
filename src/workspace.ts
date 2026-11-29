@@ -153,7 +153,11 @@ export async function writeVerifiedChanges(root: string, artifact: VerifiedArtif
   }
 }
 
+async function assertCanonicalRepository(repository: string): Promise<void> {
+  if (resolve(repository) !== await realpath(repository)) throw new Error('Repository destination changed or uses an unpinned alias; register its canonical directory and create a new recipe');
+}
 export async function applyArtifact(repository: string, artifact: VerifiedArtifact, backupRoot: string): Promise<string> {
+  await assertCanonicalRepository(repository);
   await cleanBase(repository, artifact.manifest.baseCommit);
   const tracked = new Set((await cleanTaskGit(repository, ['ls-tree', '-rz', '--name-only', '--full-tree', artifact.manifest.baseCommit])).toString('utf8').split('\0').filter(Boolean));
   for (const name of artifact.manifest.deleted) if (!tracked.has(name)) throw new Error(`Apply cannot delete a path absent from the base: ${name}`);
@@ -204,6 +208,7 @@ async function pullRequestGit(repository: string): Promise<(args: string[]) => P
 }
 
 export async function preparePullRequest(repository: string, options: { branch: string; title: string; paths: string[]; expectedBase: string }): Promise<void> {
+  await assertCanonicalRepository(repository);
   if (!/^kitchen\/[a-zA-Z0-9._/-]+$/.test(options.branch) || options.branch.includes('..')) throw new Error('Use a kitchen/ branch name');
   const run = await pullRequestGit(repository);
   if ((await run(['rev-parse', 'HEAD'])).toString().trim() !== options.expectedBase) throw new Error('Repository HEAD no longer matches the recipe base');

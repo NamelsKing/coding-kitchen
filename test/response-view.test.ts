@@ -53,3 +53,12 @@ test('synthetic pages retain the unfinished display line and graphemes across bo
   assert.ok(hostile.window(80, 3).text.length < 4096);
   assert.equal(hostile.text().length, 32769);
 });
+
+test('tabs and separate zero-width graphemes cannot accumulate an unbounded display carry', () => {
+  for (const token of ['\t', '\u200b', 'x' + '\u0301'.repeat(700)]) {
+    const doc = new ResponseDocument('');
+    for (let n = 0; n < 400; n++) { doc.append(token.repeat(8)); assert.ok(doc.window(80, 2).text.length <= 8193); }
+    assert.equal(doc.text(), token.repeat(3200));
+  }
+  assert.equal(new ResponseDocument('a\tb').window(80, 2).text, 'a       b');
+});

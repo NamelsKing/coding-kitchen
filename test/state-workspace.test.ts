@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -11,7 +11,7 @@ import { readArtifact, packChanges } from '../src/artifacts.js';
 import { parseCodexAllowance } from '../src/allowance.js';
 
 test('state is private, atomic and single-owner; frozen membership survives restart', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'kitchen-state-'));
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'kitchen-state-')));
   const first = new KitchenStore(directory), second = new KitchenStore(directory);
   try {
     await first.open(); await assert.rejects(second.open(), /already open/);
@@ -35,7 +35,7 @@ test('quota parser preserves real windows, buckets and unknown values', () => {
   assert.equal(parseCodexAllowance({ rateLimits: { credits: { balance: '12.34', hasCredits: true, unlimited: false } } }).credits!.balance, '12.34');
 });
 test('committed source and portable checkpoints round-trip; results stage until explicit clean-base apply', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'kitchen-workspace-'));
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'kitchen-workspace-')));
   const repo = join(directory, 'repo'); await mkdir(repo);
   try {
     await git(repo, ['init', '--quiet', '--initial-branch=main']);
@@ -58,7 +58,7 @@ test('committed source and portable checkpoints round-trip; results stage until 
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 test('patch text is never executed as instructions outside the verified file map', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'kitchen-patch-')); const repo = join(directory, 'repo'); await mkdir(repo);
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'kitchen-patch-'))); const repo = join(directory, 'repo'); await mkdir(repo);
   try {
     await git(repo, ['init', '--quiet']); await writeFile(join(repo, 'safe'), 'old'); await git(repo, ['add', '.']);
     await git(repo, ['-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '--quiet', '-m', 'base']);

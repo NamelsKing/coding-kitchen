@@ -6,13 +6,20 @@ export interface OutputWindow { text: string; maximum: number; range: string }
 const PAGE = 1024;
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 function wrapPlain(text: string, columns: number): string[] {
-  const lines: string[] = [], row: string[] = []; let width = 0;
+  const lines: string[] = [], row: string[] = []; let width = 0, units = 0;
+  const flush = () => { lines.push(row.join('')); row.length = 0; width = 0; units = 0; };
+  const add = (value: string, size: number) => {
+    if (row.length && (width + size > columns || units + value.length > 4096)) flush();
+    row.push(value); width += size; units += value.length;
+  };
   for (const { segment } of graphemes.segment(text)) {
-    if (segment === '\n') { lines.push(row.join('')); row.length = 0; width = 0; continue; }
-    // Pathological combining clusters must not make the retained display line unbounded.
+    if (segment === '\n') { flush(); continue; }
+    if (segment === '\t') { const spaces = 8 - width % 8; for (let n = 0; n < spaces; n++) add(' ', 1); continue; }
+    // Bound display storage independently of measured columns. The original
+    // response remains unchanged for export, including nonprinting characters.
     const visible = segment.length > PAGE ? '\ufffd' : segment, size = stringWidth(visible);
-    if (width && width + size > columns) { lines.push(row.join('')); row.length = 0; width = 0; }
-    row.push(visible); width += size;
+    if (!size) continue;
+    add(size > columns ? '\ufffd' : visible, Math.min(size, columns));
   }
   lines.push(row.join('')); return lines;
 }

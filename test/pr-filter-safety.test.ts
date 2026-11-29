@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { git, preparePullRequest } from '../src/workspace.js';
 
 test('PR preparation does not activate configured filters and commits the exact file bytes', async () => {
   const scratch = join(tmpdir(), 'codex-scratch', 'coding-kitchen'); await mkdir(scratch, { recursive: true });
-  const root = await mkdtemp(join(scratch, 'pr-filter-'));
+  const root = await realpath(await mkdtemp(join(scratch, 'pr-filter-')));
   try {
     const repo = join(root, 'repo'); await mkdir(repo); await git(repo, ['init', '--quiet']);
     await git(repo, ['config', 'user.name', 'Fixture']); await git(repo, ['config', 'user.email', 'fixture@localhost']);
@@ -30,7 +30,7 @@ test('PR preparation does not activate configured filters and commits the exact 
 
 test('PR preparation preserves unrelated staged content and includes explicitly selected ignored additions', async () => {
   const scratch = join(tmpdir(), 'codex-scratch', 'coding-kitchen'); await mkdir(scratch, { recursive: true });
-  const root = await mkdtemp(join(scratch, 'pr-index-'));
+  const root = await realpath(await mkdtemp(join(scratch, 'pr-index-')));
   try {
     await git(root, ['init', '--quiet']); await git(root, ['config', 'user.name', 'Fixture']); await git(root, ['config', 'user.email', 'fixture@localhost']);
     await writeFile(join(root, '.gitignore'), 'generated.txt\n'); await writeFile(join(root, 'other.txt'), 'base\n');

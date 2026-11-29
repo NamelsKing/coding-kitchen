@@ -32,7 +32,7 @@ export class BusNetwork extends EventEmitter implements TaskNetwork {
 }
 export async function setup(run: (task: HarnessTask) => ReturnType<Harness['run']>, auto = false, options: (index: number) => EngineOptions = () => ({})) {
   const parent=join(tmpdir(),'codex-scratch','coding-kitchen');await mkdir(parent,{recursive:true});
-  const root = await realpath(await mkdtemp(join(parent, 'kitchen-engine-')));
+  const root = await realpath(await realpath(await mkdtemp(join(parent, 'kitchen-engine-'))));
   const stores = [0, 1, 2].map(i => new KitchenStore(join(root, String(i)))); await Promise.all(stores.map(store => store.open()));
   const founder = stores[0]!.identity, invite = createInvite(founder, 'Test', 'A'), m = new Membership(invite);
   for (const [i, store] of stores.entries()) if (i) {
