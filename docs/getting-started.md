@@ -78,4 +78,3 @@ are sent to a cook. Existing tasks and handoffs keep their original base.
 Registration does not grant incoming work; requester/project permissions remain
 separate. `/sync parser` refreshes explicitly, and `project remove parser` removes
 the registration without deleting the original repository or staged results.
-

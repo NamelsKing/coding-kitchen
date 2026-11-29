@@ -159,4 +159,3 @@ Local revocation stops affected work, suppresses later input/output and notifies
 the requester. It cannot erase bytes already received. Rules persist locally and
 cannot be changed by a peer or task. **A grant never enables unsandboxed execution**;
 the runtime must independently pass setup and have a dedicated authenticated profile.
-

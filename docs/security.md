@@ -62,4 +62,3 @@ These limits apply to managed `events-*.jsonl` files only. Task/result artifacts
 and unrelated files have separate lifecycles. Docker transcript logging is disabled.
 Task scratch logs disappear with the ephemeral home; provider credentials
 remain in the native host credential store. See [logging API options](api.md#operational-logging).
-
