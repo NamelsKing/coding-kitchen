@@ -41,7 +41,7 @@
     "node": ">=22.20.0"
   },
   "scripts": {
-    "build": "node --input-type=module -e \"import { rmSync } from 'node:fs'; rmSync('dist', { recursive: true, force: true });\" && tsc -p tsconfig.json",
+    "build": "node scripts/build.mjs",
     "check": "tsc --noEmit",
     "test": "node --import tsx --test test/*.test.ts test/*.test.tsx",
     "test:network": "node --import tsx --test test/network/*.test.ts",
