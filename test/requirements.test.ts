@@ -1,3 +1,4 @@
+import {tmpdir} from 'node:os';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
@@ -5,7 +6,7 @@ import {promisify} from 'node:util';
 import {mkdir,mkdtemp,rm,access,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {checkRequirements,formatRequirements} from '../src/requirements.js';
-const execute=promisify(execFile),base='/private/tmp/codex-scratch/coding-kitchen';
+const execute=promisify(execFile),base=join(process.platform==='darwin'?'/private/tmp':tmpdir(),'codex-scratch','coding-kitchen');
 const tools=async(name:string)=>['git','npm','docker','sbx'].includes(name)?'/fixture/'+name:null;
 
 test('missing requirements give individual install routes without running an agent or installer',async()=>{

@@ -1,3 +1,4 @@
+import {tmpdir} from 'node:os';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,rm,writeFile,access} from 'node:fs/promises';
@@ -7,7 +8,7 @@ import {AGENT_IDS,agentAdapter,agentCommand,discoverAgent,discoverAgents} from '
 import {AcpHarness,defaultHarness} from '../src/harness.js';
 import {configuredHarness} from '../src/session.js';
 import type {KitchenStore} from '../src/store.js';
-const base='/private/tmp/codex-scratch/coding-kitchen';
+const base=join(process.platform==='darwin'?'/private/tmp':tmpdir(),'codex-scratch','coding-kitchen');
 const found=async(name:string)=>'/synthetic tools/'+name;
 
 test('all agent APIs build literal command recipes without launching a process',async()=>{
