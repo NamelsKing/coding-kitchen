@@ -14,12 +14,11 @@ coding tasks through their own coding CLI accounts.
 The accepting teammate runs the task; you receive the streamed answer and, for
 code, a verified change archive to review and test locally.
 
-**Early alpha. Live execution is currently blocked.** Kitchen is integrating a
-host-side credential proxy so delegated tools never receive a reusable provider
-login. Project/context and offline confinement checks are implemented; the new
-proxy runtime still requires its end-to-end verification. Old container login
-records cannot enable work. Claude, Cursor and Pi remain blocked pending their
-adapter checks. Cloud-only mode also fails closed.
+**Early alpha. Codex requires verified runtime setup.** A host-side credential
+proxy keeps the provider login outside delegated tools. Run the bounded
+`runtime verify codex` checks before accepting work; sign-in alone cannot enable
+jobs. Old copied-login profiles are rejected. Claude, Cursor and Pi remain
+blocked pending their adapter checks. Cloud-only mode also fails closed.
 
 No account sharing, hosted task server or shared GitHub credentials.
 This delegates work to a teammate's CLI; it does not move credits between accounts.
@@ -30,7 +29,7 @@ Earlier prototype recording from **three local peer processes with real Codex wo
 invite → admission → settings → incoming task → returned code. Mia, Sam and Leo
 are aliases on one machine using the existing local account, not separate
 allowance pools. Captures are edited for time; the invite stays hidden. This
-recording predates the mandatory live-execution gate above.
+recording predates the credential-injection runtime.
 
 ## Run
 
@@ -56,7 +55,8 @@ coding-kitchen create "Small Team" --name Alex --harness codex
 coding-kitchen runtime setup
 coding-kitchen runtime login docker
 coding-kitchen runtime setup
-coding-kitchen runtime verify
+coding-kitchen runtime login codex
+coding-kitchen runtime verify codex
 coding-kitchen runtime status
 coding-kitchen start
 ```
@@ -82,6 +82,11 @@ Setup alone does not enable execution. See [runtime setup and limits](docs/harne
 `runtime verify` builds/imports the trusted image using a local Docker-compatible
 engine and tests a mountless worker with a temporary synthetic credential. It
 does not call a model or establish OAuth/provider readiness.
+`runtime verify codex` additionally checks host-tool denial, fresh workers,
+owner-loss cleanup, a synthetic code edit/export and cancellation during a real
+subscription response. It uses a small amount of CLI allowance. Only a complete
+pass enables Codex; changed runtime code, images or credential bindings block it
+again. These are separate from the cook's per-requester project grants.
 
 ## Register a project once
 
@@ -278,17 +283,21 @@ the runtime must independently pass setup and have a dedicated authenticated pro
   under `$XDG_DATA_HOME/coding-kitchen` or `~/.local/share/coding-kitchen`.
   `--state PATH` / `CODING_KITCHEN_HOME` override this location. One process and
   one active kitchen per state directory. Keep that directory private.
-- Tasks run as an unprivileged user in a read-only container, without host folders,
-  a normal home, Docker socket or SSH-agent mount. Work/home/tmp storage, CPU,
-  memory, process count and lifetime are bounded. Output is copied after guest
+- Tasks run as an unprivileged user inside separate mount, network and process
+  namespaces, without host folders, a normal home, Docker socket or SSH-agent
+  mount. Runtime/OS files are read-only. CPU, memory, process count, lifetime and
+  source/result sizes are bounded. Output is copied after guest
   processes stop; links and special files are rejected. Received code diffs are
   rebuilt from verified files using Git metadata outside the task tree. Project
   and global Git hooks/filters are not executed during collection.
-- System instructions and permission dialogs add restrictions; the container is
-  the isolation boundary. Task/handoff text cannot change local policy. The
-  dedicated login is available to its own CLI inside the container; this does not
-  hide that CLI's own login from a compromised CLI. Docker and its administrator
-  remain trusted. Revocation cannot erase data already received.
+- System instructions and permission dialogs add restrictions to the VM and
+  namespace boundaries. Task/handoff text cannot change local policy. The CLI
+  receives only a static credential placeholder; native host injection adds the
+  real token after the request leaves the VM. A fixed filtering transport allows
+  only stateless Codex inference/model-list requests and rejects hosted tools,
+  stored-session references and arbitrary tunnels. Docker, Kitchen's trusted
+  controller and the provider remain trusted. Revocation cannot erase data
+  already received; unknown isolation vulnerabilities remain possible.
 - Governance is deliberately simple: one durable ballot per epoch. Split votes
   or an absent majority can stall membership changes; conflicting valid
   certificates freeze governance. There is no automatic quorum reduction or

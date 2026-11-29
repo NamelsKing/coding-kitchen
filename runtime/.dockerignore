@@ -8,3 +8,8 @@
 !claude-restricted
 !codex-contained.mjs
 !native-probe.mjs
+!contained.mjs
+!contained-proxy.mjs
+!contained-channel.mjs
+!contained-entry.mjs
+!contained-probe.mjs

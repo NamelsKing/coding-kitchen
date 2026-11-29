@@ -11,17 +11,18 @@ import { runtimeFingerprint, type RuntimeProfile } from './container-runtime.js'
 
 export const SBX_VERSION = 'v0.54.1';
 export const HOST_INTEGRATIONS = ['ssh.agentForwardingEnabled', 'clipboard.imagePaste', 'claude.chrome', 'claude.remoteControl'] as const;
-export const CREDENTIAL_RUNTIME_LIMIT = 'Credential-injection runtime is not verified. Legacy copied-login profiles cannot execute work. Finish runtime setup and its synthetic boundary checks; native account sign-in is separate.';
+export const CREDENTIAL_RUNTIME_LIMIT = 'Credential-injection runtime is not verified. Legacy copied-login profiles cannot execute work. Finish runtime setup, native sign-in and runtime verify codex. Sign-in alone does not authorize execution.';
 const SHA = z.string().regex(/^[a-f0-9]{64}$/);
 const execute = promisify(execFile);
 export const CredentialRuntimeState = z.object({
-  version: z.literal(2), backend: z.literal('sbx'), binary: z.string().refine(isAbsolute), binaryHash: SHA,
+  version: z.literal(3), backend: z.literal('sbx'), binary: z.string().refine(isAbsolute), binaryHash: SHA,
   versionString: z.literal(SBX_VERSION), fingerprint: SHA,
   stage: z.enum(['needs-docker-login', 'needs-verification', 'verified']), configuredAt: z.string().datetime(),
-  template: z.object({ name: z.string().regex(/^coding-kitchen-runtime:[a-f0-9]{16}$/), image: z.string().regex(/^sha256:[a-f0-9]{64}$/) }).strict().optional(),
+  template: z.object({ name: z.string().regex(/^coding-kitchen-runtime:[a-f0-9]{16}$/), image: z.string().regex(/^sha256:[a-f0-9]{64}$/),nativeDigest:z.string().regex(/^sha256:[a-f0-9]{64}$/) }).strict().optional(),
   kitReference: z.string().regex(/^[a-z0-9./_-]+@sha256:[a-f0-9]{64}$/).optional(),
+  credentialKit:z.object({digest:SHA}).strict().optional(),
   verifiedAt: z.string().datetime().optional(),
-  checks: z.object({ independentProfile: z.boolean(), hostIntegrationsDisabled: z.boolean(), sentinelCredentials: z.boolean(), exactEgress: z.boolean(), freshWorkers: z.boolean(), watchdog: z.boolean(), privateExports: z.boolean() }).strict(),
+  checks: z.object({ independentProfile: z.boolean(), hostIntegrationsDisabled: z.boolean(), sentinelCredentials: z.boolean(), exactEgress: z.boolean(), freshWorkers: z.boolean(), watchdog: z.boolean(), privateExports: z.boolean(),hostToolDenial:z.boolean(),subscribedCodex:z.boolean() }).strict(),
 }).strict();
 export type CredentialRuntimeState = z.infer<typeof CredentialRuntimeState>;
 export type SbxExecutor = (args: string[], input?: string, timeout?: number) => Promise<string>;
@@ -65,13 +66,14 @@ export function sbxExecutor(binary: string, env: NodeJS.ProcessEnv): SbxExecutor
 }
 
 export function credentialRuntimeAttested(state: CredentialRuntimeState): boolean {
-  return state.stage==='verified' && !!state.verifiedAt && !!state.template && !!state.kitReference && Object.values(state.checks).every(Boolean);
+  return state.stage==='verified' && !!state.verifiedAt && !!state.template && !!state.kitReference && !!state.credentialKit && Object.values(state.checks).every(Boolean);
 }
 
 export class CredentialRuntime {
   private constructor(readonly store: KitchenStore, readonly binary: string, readonly env: NodeJS.ProcessEnv, readonly run: SbxExecutor) {}
   static async open(store:KitchenStore,binary?:string,executor?:SbxExecutor):Promise<CredentialRuntime> {
-    const previous=CredentialRuntimeState.safeParse(await store.read('credential-runtime.json'));
+    // Older records may locate the already installed executable, never grant readiness.
+    const previous=z.object({backend:z.literal('sbx'),version:z.union([z.literal(2),z.literal(3)]),binary:z.string().refine(isAbsolute)}).safeParse(await store.read('credential-runtime.json'));
     const selected=binary ?? (previous.success ? previous.data.binary : await findExecutable('sbx'));
     if(!selected)throw new Error('Install Docker Sandboxes sbx, then run runtime setup --sbx /absolute/path/to/sbx');
     const executable=await realpath(selected).catch(()=>{throw new Error('Install Docker Sandboxes sbx, then run runtime setup --sbx /absolute/path/to/sbx');});
@@ -82,8 +84,8 @@ export class CredentialRuntime {
   }
   async setup():Promise<CredentialRuntimeState> {
     const version=await this.run(['--version']);if(!version.startsWith(`sbx version ${SBX_VERSION} `))throw new Error(`Use verified sbx ${SBX_VERSION}; other versions require fresh boundary checks`);
-    const state=CredentialRuntimeState.parse({version:2,backend:'sbx',binary:this.binary,binaryHash:createHash('sha256').update(await readFile(this.binary)).digest('hex'),versionString:SBX_VERSION,fingerprint:await runtimeFingerprint(),stage:'needs-docker-login',configuredAt:new Date().toISOString(),
-      checks:{independentProfile:true,hostIntegrationsDisabled:false,sentinelCredentials:false,exactEgress:false,freshWorkers:false,watchdog:false,privateExports:false}});
+    const state=CredentialRuntimeState.parse({version:3,backend:'sbx',binary:this.binary,binaryHash:createHash('sha256').update(await readFile(this.binary)).digest('hex'),versionString:SBX_VERSION,fingerprint:await runtimeFingerprint(),stage:'needs-docker-login',configuredAt:new Date().toISOString(),
+      checks:{independentProfile:true,hostIntegrationsDisabled:false,sentinelCredentials:false,exactEgress:false,freshWorkers:false,watchdog:false,privateExports:false,hostToolDenial:false,subscribedCodex:false}});
     // Save the independently scoped setup before any sign-in may be required.
     await this.store.save('credential-runtime.json',state);
     await this.run(['daemon','start','--detach','--policy','deny-all']);
@@ -121,6 +123,9 @@ export class CredentialRuntime {
   async assertReady():Promise<CredentialRuntimeState> {
     const state=await this.status();if(!credentialRuntimeAttested(state))throw new Error(CREDENTIAL_RUNTIME_LIMIT);
     for(const key of HOST_INTEGRATIONS){const value=JSON.parse(await this.run(['settings','get',key,'--json'])) as {value?:unknown};if(value.value!==false)throw new Error('Host integration settings changed; runtime blocked');}
+    const profile=await import('./sbx-profile.js'),config=await import('./sbx-config.js');
+    if(state.kitReference!==config.SHELL_KIT)throw Error('Unapproved runtime workload');
+    await profile.assertCodexProfile(this,state.credentialKit!.digest);await profile.assertCodexBinding(this);await profile.assertNativeTemplate(this,state.template!);
     return state;
   }
 }

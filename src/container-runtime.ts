@@ -24,8 +24,8 @@ export const CLOUD_LIMIT = 'Cloud-only blocked: documented provider CLIs lack th
 export const LEGACY_CREDENTIAL_LIMIT = 'Live execution disabled: the legacy Docker profile exposes its copied session login to task tools. Configure a verified host credential-injection runtime; old readiness/login records cannot authorize execution.';
 export async function runtimeFingerprint(): Promise<string> {
   const hash = createHash('sha256');
-  for (const name of ['Dockerfile', '.dockerignore', 'package.json', 'package-lock.json', 'controller.mjs', 'proxy.mjs', 'scope.txt', 'claude-restricted', 'codex-contained.mjs', 'native-probe.mjs']) hash.update(await readFile(new URL(name, new URL('../runtime/', import.meta.url))));
-  for (const name of ['container-runtime', 'credential-runtime', 'sbx-job', 'sbx-boundary', 'runtime-watchdog', 'project-sources', 'workspace', 'engine', 'project-policy', 'store', 'runtime-check', 'runtime-files', 'harness', 'task-context', 'session']) hash.update(await readFile(new URL(`./${name}.js`, import.meta.url)).catch(() => readFile(new URL(`./${name}.ts`, import.meta.url))));
+  for (const name of ['Dockerfile', '.dockerignore', 'package.json', 'package-lock.json', 'controller.mjs', 'proxy.mjs', 'scope.txt', 'claude-restricted', 'codex-contained.mjs', 'native-probe.mjs','contained.mjs','contained-proxy.mjs','contained-channel.mjs','contained-entry.mjs','contained-probe.mjs']) hash.update(await readFile(new URL(name, new URL('../runtime/', import.meta.url))));
+  for (const name of ['container-runtime', 'credential-runtime', 'sbx-job', 'sbx-boundary', 'sbx-name', 'sbx-config', 'sbx-profile', 'sbx-policy', 'sbx-verification', 'runtime-watchdog', 'project-sources', 'workspace', 'engine', 'project-policy', 'store', 'runtime-check', 'runtime-files', 'harness', 'task-context', 'session']) hash.update(await readFile(new URL(`./${name}.js`, import.meta.url)).catch(() => readFile(new URL(`./${name}.ts`, import.meta.url))));
   hash.update(await readFile(new URL('../package.json',import.meta.url)));
   return hash.digest('hex');
 }
@@ -82,7 +82,7 @@ export function isolatedCommand(profile: RuntimeProfile): AcpCommand {
     CODEX_CONFIG: JSON.stringify({ approval_policy: 'untrusted', sandbox_mode: 'workspace-write', notify: [],
       developer_instructions: TASK_SCOPE, projects: { '/workspace': { trust_level: 'untrusted' } },
       memories: { generate_memories: false, use_memories: false, dedicated_tools: false }, history: { persistence: 'none' }, web_search: 'disabled',
-      features: Object.fromEntries(['hooks', 'plugins', 'apps', 'browser_use', 'browser_use_external', 'computer_use', 'in_app_browser', 'multi_agent', 'multi_agent_v2', 'remote_plugin'].map(key => [key, false])) }),
+      features: Object.fromEntries(['hooks', 'plugins', 'apps', 'browser_use', 'browser_use_external', 'computer_use', 'in_app_browser', 'multi_agent', 'multi_agent_v2', 'remote_plugin','enable_request_compression'].map(key => [key, false])) }),
   } };
   // The bridge's CLI wrapper adds immutable settings flags, including no project/user settings.
   return { command: 'node', args: ['/opt/kitchen/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js'], env: { CLAUDE_CODE_EXECUTABLE: '/opt/kitchen/claude-restricted', NO_BROWSER: '1',

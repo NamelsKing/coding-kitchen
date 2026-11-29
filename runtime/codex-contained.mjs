@@ -4,7 +4,7 @@
 import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-const FEATURES = ['hooks','plugins','apps','browser_use','browser_use_external','computer_use','in_app_browser','multi_agent','multi_agent_v2','remote_plugin'];
+const FEATURES = ['hooks','plugins','apps','browser_use','browser_use_external','computer_use','in_app_browser','multi_agent','multi_agent_v2','remote_plugin','enable_request_compression'];
 export const PRIVATE_CONFIG = Object.freeze({
   memories: { generate_memories: false, use_memories: false, dedicated_tools: false },
   history: { persistence: 'none' }, web_search: 'disabled', notify: [], project_doc_max_bytes: 0,
@@ -12,6 +12,7 @@ export const PRIVATE_CONFIG = Object.freeze({
 });
 export function containedRequest(message, scope) {
   if (!message || typeof message !== 'object' || Array.isArray(message)) throw Error('Invalid RPC');
+  if(message.method==='initialize')return {...message,params:{...message.params,capabilities:{...message.params?.capabilities,experimentalApi:true}}};
   if (['thread/resume','thread/fork','thread/rollback','thread/compact/start','config/value/write','config/batchWrite','mcpServer/oauth/login'].includes(message.method)) throw Error('Kitchen requires a fresh project-only session');
   if (['thread/start','thread/resume','thread/fork','turn/start','command/exec'].includes(message.method)) {
     const params = { ...message.params, cwd: '/workspace' };

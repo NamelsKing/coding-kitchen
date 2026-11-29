@@ -1,7 +1,7 @@
 # Runtime and harness setup
 
-Live delegation is disabled in this alpha until the credential-injection runtime
-passes its full boundary checks. Membership, a project grant, native sign-in and a
+Codex delegation requires the credential-injection runtime to pass its full
+boundary checks on this installation. Membership, a project grant, native sign-in and a
 system prompt do not establish runtime readiness. Old Docker profiles that copy
 a provider login into the task home are rejected, even if previously verified.
 
@@ -15,7 +15,8 @@ profile, not your existing sandbox settings. No cloud sandbox is created.
 coding-kitchen runtime setup --sbx /absolute/path/to/sbx
 coding-kitchen runtime login docker
 coding-kitchen runtime setup
-coding-kitchen runtime verify
+coding-kitchen runtime login codex
+coding-kitchen runtime verify codex
 coding-kitchen runtime status
 ```
 
@@ -36,8 +37,12 @@ private configuration and removes it with its dummy secret and worker. Existing
 approvals are preserved; concurrent edits stop cleanup rather than being overwritten.
 No model or real provider credential is used. The private result is
 `native-boundary.json` in Kitchen's state directory. A passing synthetic result
-does not enable jobs: OAuth, authenticated execution, effective host-tool denial
-and the complete provider-profile cancellation path still require verification.
+does not enable jobs. `runtime verify codex` runs those synthetic checks plus
+contained host-tool/network denial, fresh-worker/history isolation, owner-loss
+cleanup, an actual synthetic ACP coding/export task and cancellation during a
+streamed subscription response. It uses a small amount of Codex allowance,
+records `codex-runtime-proof.json` privately and enables only the verified profile.
+A failed or interrupted verification leaves execution disabled.
 
 The Docker account sign-in is separate from provider sign-in. Native provider
 OAuth for Codex uses `runtime login codex`; it does not import existing CLI files
@@ -66,7 +71,7 @@ instructions, nor a claim about provider retention or model training knowledge.
 
 ## Credentials and worker reuse
 
-The intended runtime keeps real provider credentials in the host proxy. Workers
+The Codex runtime keeps real provider credentials in the host proxy. Workers
 receive sentinel values; the proxy adds authentication after requests leave the
 worker. OAuth token passthrough must stay disabled. Hiding a token does not remove
 its authority: provider endpoints and job lifetime still need enforced limits.
@@ -77,25 +82,39 @@ agent-controlled root guest, separate folders or separate Git branches would not
 isolate subsequent jobs. Image and credential-kit versions must be pinned.
 SSH forwarding, host clipboard/browser/remote-control integrations and shared
 skills are disabled in Kitchen's dedicated profile. The static MCP server set is
-empty; this is not a claim that the gateway listener is absent. The guest receives only
-bounded project source copies. Results are validated and staged before explicit
+empty. The native gateway still has built-in tools, so an empty registry or
+native network rule alone is insufficient. Kitchen puts the CLI and all task
+tools in a separate loopback-only network/PID/mount namespace. They cannot reach
+the gateway or the trusted transport controller. Only a bounded, framed stream
+to a fixed filtering proxy crosses that boundary.
+
+The proxy terminates TLS using an ephemeral private CA and a separate server
+certificate; keys stay outside the task view. The CLI trusts only the public CA
+for this process, with normal certificate verification. No host trust store is
+changed. Only ChatGPT Codex models/responses are allowed; hosted tools, stored
+context references, arbitrary CONNECT targets and guest OAuth grants are denied.
+Response storage is forced off. Real authentication is injected outside the VM.
+The guest receives only bounded project source copies. Results are validated and staged before explicit
 local application. Git authentication stays with the host-only fetch controller.
 
 Local `sbx` has no daemon-enforced TTL. The worker launcher therefore arms an
 independent host watchdog before creation and retains cleanup leases on failure.
-Native synthetic workers pass an owner-loss cleanup test. Authenticated profile
-cancellation still requires verification before readiness can be granted.
+Verification tests actual owner-loss cleanup and cancellation during an
+authenticated response before readiness can be granted.
 Killing a CLI connection alone is insufficient.
 
 ## Current validation and provider status
 
-- Codex's pinned native startup passes offline memory/history/web and hostile
-  project-config probes. A real native synthetic credential fixture has verified
-  host-side injection without exposing the dummy value to the worker, plus
-  forbidden HTTP path/method rejection and an empty host mount set. OAuth and the
-  complete authenticated ACP flow remain unverified together. Two simultaneous
-  native fixtures also pass filesystem/history separation, hostile-export rejection
-  and independent watchdog removal after owner death.
+- Codex is the only supported credential-injection profile. Its verifier requires
+  native placeholder/injection checks, exact routes, namespace host-tool denial,
+  real coding/export, fresh-state separation and cancellation. Native HTTP uses
+  full context with storage off; compression is disabled so the filter can inspect
+  requests. No readable account token is copied into the VM.
+- A long-lived OAuth expiry/renewal cycle has not been observed. Renewal belongs
+  to the native host broker; Kitchen does not expose a refresh endpoint to tasks.
+- Current native validation is macOS/Apple Silicon with sbx 0.54.1. Other platforms
+  require their own successful verification; this is not a universal isolation
+  guarantee.
 - Claude remains blocked: its ACP bridge reads project settings before native
   startup. Environment guards alone do not fix that earlier path. Cursor and Pi
   are also blocked until their isolated adapters are verified.

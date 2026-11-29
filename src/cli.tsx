@@ -16,6 +16,7 @@ import { terminalText } from './harness.js';
 import { CLOUD_LIMIT } from './container-runtime.js';
 import { CredentialRuntime, credentialRuntimeAttested, CREDENTIAL_RUNTIME_LIMIT } from './credential-runtime.js';
 import { verifyNativeBoundary } from './sbx-boundary.js';
+import { verifyCodexRuntime } from './sbx-verification.js';
 
 const HELP = `Coding Kitchen — private P2P tasks for your team's own coding CLIs
 
@@ -28,6 +29,7 @@ const HELP = `Coding Kitchen — private P2P tasks for your team's own coding CL
   coding-kitchen runtime login docker|codex   Native host-side OAuth; no token import
   coding-kitchen runtime status         Report runtime and cloud adapter capability
   coding-kitchen runtime verify         Test native isolation with a synthetic credential; no model
+  coding-kitchen runtime verify codex   Bounded subscription coding/cancel + isolation verification
   coding-kitchen runtime mode MODE      cloud-preferred (default), cloud-only, container
   coding-kitchen project add ID PATH    Pin a project once (--branch REF, --remote NAME)
   coding-kitchen project add ID PATH --local   Committed local source; no network fetch
@@ -89,6 +91,8 @@ async function main(): Promise<void> {
       }
       if(target==='verify') {
         const runtime=await CredentialRuntime.open(store,flags.sbx);
+        if(parsed.positionals[2]==='codex') {console.log(JSON.stringify(await verifyCodexRuntime(runtime),null,2));return;}
+        if(parsed.positionals[2])throw Error('Use runtime verify or runtime verify codex');
         console.log(JSON.stringify(await verifyNativeBoundary(runtime),null,2));
         console.log('Synthetic boundary verified. OAuth and authenticated provider execution are still unverified; live jobs remain blocked.');return;
       }

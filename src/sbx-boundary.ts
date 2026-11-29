@@ -9,58 +9,11 @@ import { atomicJson, privateDirectory } from './store.js';
 import { armRuntimeWatchdog, workerName } from './sbx-job.js';
 import { validateRuntimeFiles } from './runtime-files.js';
 
-// The vendor Codex workload also grants host integrations, broad network access
-// and approval bypasses. Compose only this credential-free workload instead.
-export const SHELL_KIT = 'docker.io/sbx/shell@sha256:c7879526bf4198df93ba9adcd000225592d161bc831f310989adb00aaa267ff0';
-export interface HttpGrant { host:string; path:string; method:'GET'|'POST' }
-export const CODEX_ROUTES:readonly HttpGrant[] = [
-  {host:'chatgpt.com',path:'/backend-api/codex/responses',method:'POST'},
-  {host:'chatgpt.com',path:'/backend-api/codex/models',method:'GET'},
-  {host:'auth.openai.com',path:'/oauth/token',method:'POST'},
-];
-const network = (routes:readonly HttpGrant[]) => ({type:'com.docker.sandbox/network-policy@2',config:{runtime:{allow:routes.map(route=>({hosts:[route.host],methods:[route.method],paths:[route.path]}))}}});
-export function codexCredentialKit():object {
-  return {schemaVersion:'3',kind:'mixin',displayName:'Kitchen subscription-only Codex',capabilities:[network(CODEX_ROUTES),
-    {type:'com.docker.sandbox/credential@1',config:{service:'openai',phase:'runtime',oauth:{
-      tokenEndpoint:{host:'auth.openai.com',path:'/oauth/token'},resourceHosts:['chatgpt.com'],
-      sentinels:{accessToken:'oai-oat01-proxy-managed',refreshToken:'oai-ort01-proxy-managed'},passthrough:false,
-    }}},
-  ]};
-}
-const canonical = (value:unknown) => JSON.stringify(value);
-/** Reject extra allow rules, broad network grants and unrecognized policy DTOs. */
-export function assertExactHttpPolicy(value:unknown,name:string,routes:readonly HttpGrant[]):void {
-  workerName(name);
-  const data=value as {rules?:unknown};if(!data||!Array.isArray(data.rules))throw Error('Unrecognized native network policy');
-  const expected=new Set(routes.map(route=>canonical(route))),seen=new Set<string>();let fallback=false;
-  for(const entry of data.rules) {
-    if(!entry||typeof entry!=='object')throw Error('Unrecognized native rule');
-    const rule=entry as Record<string,unknown>;
-    if(rule.status!=='active'||!['allow','deny'].includes(String(rule.decision)))throw Error('Inactive or unknown native policy');
-    if(rule.resource_type==='network'&&rule.decision==='deny'&&canonical(rule.resources)==='["**"]'&&rule.scope==='global')fallback=true;
-    if(rule.decision!=='allow')continue;
-    // These govern whether mounts may be requested, not mounted host contents.
-    // Every actual worker mount is separately rejected below.
-    if(rule.resource_type==='filesystem:read'||rule.resource_type==='filesystem:write')continue;
-    if(rule.resource_type!=='http'||rule.scope!==`sandbox:${name}`||rule.applies_to!==`sandbox:${name}`||rule.sandbox_id!==name||
-      !Array.isArray(rule.http_targets)||!Array.isArray(rule.methods)||!Array.isArray(rule.resources))throw Error('Unexpected native network authority');
-    for(const method of rule.methods)for(const target of rule.http_targets) {
-      if(!target||typeof target!=='object')throw Error('Unexpected native HTTP target');
-      const t=target as {host?:unknown;path?:unknown};
-      const key=canonical({host:t.host,path:t.path,method});
-      if(!expected.has(key)||!(rule.resources as unknown[]).includes(t.host))throw Error('Network grant exceeds pinned routes');seen.add(key);
-    }
-    if((rule.resources as unknown[]).some(host=>!(rule.http_targets as {host?:unknown}[]).some(t=>t.host===host)))throw Error('Extra native network resource');
-    const methods=rule.methods as string[];
-    if(canonical(rule.actions)!==canonical(methods.map(method=>`http:request:${method.toLowerCase()}`)))throw Error('Unexpected HTTP actions');
-  }
-  if(!fallback||seen.size!==expected.size)throw Error('Incomplete native deny-by-default policy');
-}
-export function assertMountlessWorker(value:unknown,kits:readonly string[]):void {
-  const data=value as Record<string,unknown>;
-  if(!data||canonical(data.host_mounts)!=='[]'||canonical(data.runtime_mounts)!=='[]'||canonical(data.kits)!==canonical(kits)||
-    canonical(data.mcp_servers)!=='[]'||typeof data.image_digest!=='string'||!/^sha256:[a-f0-9]{64}$/.test(data.image_digest))throw Error('Unexpected worker mounts, integrations or kit identity');
-}
+import {SHELL_KIT,CODEX_ROUTES,codexCredentialKit,type HttpGrant} from './sbx-config.js';
+import {assertExactHttpPolicy,assertMountlessWorker} from './sbx-policy.js';
+export {SHELL_KIT,CODEX_ROUTES,codexCredentialKit,assertExactHttpPolicy,assertMountlessWorker};
+const canonical=(value:unknown)=>JSON.stringify(value);
+const network=(routes:readonly HttpGrant[])=>({type:'com.docker.sandbox/network-policy@2',config:{runtime:{allow:routes.map(route=>({hosts:[route.host],methods:[route.method],paths:[route.path]}))}}});
 async function currentBinding(path:string):Promise<string|undefined> {
   try{const st=await lstat(path);if(!st.isFile()||st.isSymbolicLink()||st.nlink!==1||st.size>128*1024)throw Error('Unsafe native credential binding file');return await readFile(path,'utf8');}
   catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return undefined;throw error;}
@@ -96,7 +49,8 @@ export async function prepareNativeTemplate(runtime:CredentialRuntime):Promise<{
 
 /** Real native sandbox test, synthetic credential only. This is deliberately not
  * a readiness attestation: OpenAI OAuth and authenticated ACP remain separate. */
-export async function verifyNativeBoundary(runtime:CredentialRuntime):Promise<object> {
+export interface NativeBoundaryProof {template:Awaited<ReturnType<typeof prepareNativeTemplate>>;passed:true;[key:string]:unknown}
+export async function verifyNativeBoundary(runtime:CredentialRuntime):Promise<NativeBoundaryProof> {
   await runtime.status();await assertNativeCredentialStore(runtime.env);
   const template=await prepareNativeTemplate(runtime),name=workerName(`ck-${randomUUID()}`),service=`kitchen-canary-${randomUUID()}`;
   const secret=`SYNTHETIC-${randomBytes(32).toString('hex')}`;
@@ -113,7 +67,7 @@ export async function verifyNativeBoundary(runtime:CredentialRuntime):Promise<ob
   const port=(server.address() as {port:number}).port,routes:HttpGrant[]=[{host:`localhost:${port}`,path:'/allowed',method:'GET'}];
   const kit={schemaVersion:'3',kind:'mixin',displayName:'Kitchen synthetic boundary verification',capabilities:[network(routes),{type:'com.docker.sandbox/credential@1',config:{service,phase:'runtime',apiKey:{name:'KITCHEN_CANARY_TOKEN',proxyManaged:true,inject:[{domain:'localhost',header:'X-Kitchen-Canary',format:'%s'}]}}}]};
   const bytes=canonical(kit);
-  let result:object|undefined;
+  let result:NativeBoundaryProof|undefined;
   try {
     await writeFile(join(folder,'spec.yaml'),bytes,{flag:'wx',mode:0o600});
     restore=await syntheticBinding(join(bindingFolder,'credentials.yaml'),service,'localhost');

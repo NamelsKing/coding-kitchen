@@ -29,7 +29,12 @@
     "runtime/scope.txt",
     "runtime/claude-restricted",
     "runtime/codex-contained.mjs",
-    "runtime/native-probe.mjs"
+    "runtime/native-probe.mjs",
+    "runtime/contained.mjs",
+    "runtime/contained-proxy.mjs",
+    "runtime/contained-channel.mjs",
+    "runtime/contained-entry.mjs",
+    "runtime/contained-probe.mjs"
   ],
   "engines": {
     "node": ">=22.20.0"

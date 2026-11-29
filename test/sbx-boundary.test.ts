@@ -25,9 +25,9 @@ test('native policy requires deny-by-default and the exact method/path/host with
   assert.throws(()=>assertExactHttpPolicy({},f.name,f.routes));
 });
 test('mount inspection rejects host, runtime, MCP or substituted kit authority',()=>{
-  const expected=[SHELL_KIT,'/private/fixture'],value={host_mounts:[],runtime_mounts:[],mcp_servers:[],kits:expected,image_digest:`sha256:${'a'.repeat(64)}`};
+  const expected=[SHELL_KIT,'/private/fixture'],value={mcp_mode:'static',host_mounts:[],runtime_mounts:[],mcp_servers:[],kits:expected,image_digest:`sha256:${'a'.repeat(64)}`};
   assert.doesNotThrow(()=>assertMountlessWorker(value,expected));
-  for(const patch of [{host_mounts:[{path:'/Users'}]},{runtime_mounts:[{path:'/run/host'}]},{mcp_servers:['personal']},{kits:['codex']},{image_digest:'latest'}])assert.throws(()=>assertMountlessWorker({...value,...patch},expected));
+  for(const patch of [{mcp_mode:'dynamic'},{host_mounts:[{path:'/Users'}]},{runtime_mounts:[{path:'/run/host'}]},{mcp_servers:['personal']},{kits:['codex']},{image_digest:'latest'}])assert.throws(()=>assertMountlessWorker({...value,...patch},expected));
 });
 test('subscription-only Codex declaration contains explicit sentinel masking and pinned HTTP routes',()=>{
   const kit=codexCredentialKit() as {capabilities:{type:string;config:any}[]};

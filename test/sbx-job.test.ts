@@ -6,10 +6,11 @@ import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { sbxWorkerArguments } from '../src/sbx-job.js';
 import { watchRuntime } from '../src/runtime-watchdog.js';
+import {SHELL_KIT} from '../src/sbx-config.js';
 import { atomicJson } from '../src/store.js';
 
 test('fresh worker launch is mountless, resource bounded, disables shared tools and pins both image and credential kit',()=>{
-  const name=`ck-${randomUUID()}`,kit=`docker.io/docker/codex@sha256:${'a'.repeat(64)}`;
+  const name=`ck-${randomUUID()}`,kit=SHELL_KIT;
   const args=sbxWorkerArguments(name,'coding-kitchen-runtime:aaaaaaaaaaaaaaaa',kit);
   assert.deepEqual(args.slice(-2),['coding-kitchen-runtime:aaaaaaaaaaaaaaaa',kit]);
   assert.ok(args.includes('off'));assert.ok(args.includes('none'));assert.ok(args.includes('1g'));

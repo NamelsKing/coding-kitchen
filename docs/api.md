@@ -64,6 +64,15 @@ returning or completing cancellation. Killing docker-exec alone is insufficient.
 Runtime inputs must be private copied task workspaces, not normal Git checkouts;
 use `TaskEngine` to prepare Code snapshots and retain their trusted metadata.
 
+`runtime verify codex` is a locally invoked, bounded verification flow.
+It withdraws prior readiness first and
+requires synthetic injection, contained transport, lifecycle, authenticated coding
+and streamed cancellation to pass. It calls the subscription with synthetic data;
+setup and login never invoke it automatically. The runtime checks the installed
+binary/code fingerprint, native template digest and exact public credential-kit
+bytes before normal launches. The task-facing transport cannot choose host paths,
+commands or destinations, and holds no real provider credential.
+
 `ProjectSources(store)` manages locally approved source registrations through
 `add(id, directory, options)`, `list()`, `get(id)`, `sync(id)`, `snapshot(id, taskId)`
 and `remove(id)`. Options are `branch`, `remoteName` (default `origin`) and `local`
