@@ -42,6 +42,11 @@ test('PR preparation preserves unrelated staged content and includes explicitly 
     assert.equal((await git(root, ['show', ':other.txt'])).toString(), 'unrelated staged edit\n');
     assert.equal((await git(root, ['rev-parse', 'HEAD'])).toString().trim(), base);
     await git(root, ['reset', '--hard', '--quiet', 'HEAD']); await rm(join(root, 'selected.txt'));
+    await git(root, ['config', 'diff.renames', 'true']); await git(root, ['mv', 'other.txt', 'selected.txt']);
+    await assert.rejects(preparePullRequest(root, { branch: 'kitchen/reject-rename', title: 'Rejected', paths: ['selected.txt'], expectedBase: base }), /Unrelated changes/);
+    assert.equal((await git(root, ['rev-parse', 'HEAD'])).toString().trim(), base);
+    assert.deepEqual((await git(root, ['diff', '--cached', '--no-renames', '--name-only', 'HEAD'])).toString().trim().split('\n').sort(), ['other.txt', 'selected.txt']);
+    await git(root, ['reset', '--hard', '--quiet', 'HEAD']);
     await writeFile(join(root, 'generated.txt'), 'explicitly selected\n');
     await preparePullRequest(root, { branch: 'kitchen/ignored', title: 'Selected files', paths: ['generated.txt'], expectedBase: base });
     assert.equal((await git(root, ['show', 'HEAD:generated.txt'])).toString(), 'explicitly selected\n');

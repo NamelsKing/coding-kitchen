@@ -207,8 +207,8 @@ export async function preparePullRequest(repository: string, options: { branch: 
   if (!/^kitchen\/[a-zA-Z0-9._/-]+$/.test(options.branch) || options.branch.includes('..')) throw new Error('Use a kitchen/ branch name');
   const run = await pullRequestGit(repository);
   if ((await run(['rev-parse', 'HEAD'])).toString().trim() !== options.expectedBase) throw new Error('Repository HEAD no longer matches the recipe base');
-  const dirty = [...new Set([...(await run(['diff', '--no-ext-diff', '--no-textconv', '--name-only', '-z', 'HEAD'])).toString().split('\0'),
-    ...(await run(['diff', '--cached', '--no-ext-diff', '--no-textconv', '--name-only', '-z', 'HEAD'])).toString().split('\0'),
+  const dirty = [...new Set([...(await run(['diff', '--no-renames', '--no-ext-diff', '--no-textconv', '--name-only', '-z', 'HEAD'])).toString().split('\0'),
+    ...(await run(['diff', '--cached', '--no-renames', '--no-ext-diff', '--no-textconv', '--name-only', '-z', 'HEAD'])).toString().split('\0'),
     ...(await run(['ls-files', '--others', '--exclude-standard', '-z'])).toString().split('\0')].filter(Boolean))];
   const allowed = new Set(options.paths.map(safeRelativePath));
   if (!allowed.size) throw new Error('No changes to commit');
