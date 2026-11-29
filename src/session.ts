@@ -22,6 +22,7 @@ export class KitchenSession extends EventEmitter {
   private serial = Promise.resolve();
   private persistence = Promise.resolve();
   private membershipPersistence = Promise.resolve();
+  private durableMembershipEpoch: number;
   private voteWork = Promise.resolve();
   private closing = false;
   private starting?: Promise<void>;
@@ -31,6 +32,7 @@ export class KitchenSession extends EventEmitter {
     super();
     store.logs.on('warning', message => this.emit('notice', message));
     this.membership = new Membership(settings.invite, settings.history, settings.ballots, settings.frozen);
+    this.durableMembershipEpoch = this.membership.state.epoch;
     this.network = new KitchenNetwork(store.identity, this.membership, options.network, () => this.persist());
     this.engine = new TaskEngine(this.network, store, harness, { recipeStages: true, auto: settings.auto, discloseAllowance: settings.discloseAllowance, dailyHours: settings.dailyHours ?? null, autoReassign: settings.autoReassign ?? false, projectPolicy: settings.projectPolicy ?? denyAllProjects(), ...(settings.cookTimeZone ? { timeZone: settings.cookTimeZone } : {}), ...options.engine });
     this.network.on('join-request', ({ key, name }: { key: string; name: string }) => {
@@ -77,11 +79,13 @@ export class KitchenSession extends EventEmitter {
     const next = this.persistence.then(() => this.persistNow(ballots)); this.membershipPersistence = next; this.persistence = next.catch(() => {}); return next;
   }
   private async persistNow(ballots: Record<string, string>): Promise<void> {
+    const epoch = this.membership.state.epoch;
     this.settings.history = this.membership.history; this.settings.ballots = ballots; this.settings.frozen = this.membership.frozen;
     this.settings.dailyHours = this.engine.worktime.limitHours; this.settings.cookTimeZone = this.engine.worktime.timeZone; this.settings.autoReassign = this.engine.autoReassign;
     this.settings.auto = this.engine.auto; this.settings.discloseAllowance = this.engine.discloseAllowance;
     this.settings.projectPolicy = this.engine.projectPolicy;
     await this.store.saveSettings(this.settings);
+    this.durableMembershipEpoch = Math.max(this.durableMembershipEpoch, epoch);
     const safe = { harness: this.settings.harness, auto: this.settings.auto, discloseAllowance: this.settings.discloseAllowance, dailyHours: this.settings.dailyHours ?? null, autoReassign: this.settings.autoReassign ?? false };
     const value = JSON.stringify(safe);
     if (this.savedSettings !== value) { this.store.logs.record('settings.changed', safe); this.savedSettings = value; }
@@ -143,10 +147,15 @@ export class KitchenSession extends EventEmitter {
     const work = this.voteWork.then(() => this.applyVote(proposal, vote));
     this.voteWork = work.catch(() => {}); return work;
   }
+  private async awaitCertificate(proposal: Proposal): Promise<void> {
+    if (this.durableMembershipEpoch >= proposal.body.epoch) return;
+    await this.membershipPersistence;
+    if (this.durableMembershipEpoch < proposal.body.epoch) throw new Error('Membership certificate has not been saved');
+  }
   private async applyVote(proposal: Proposal, vote: Vote): Promise<void> {
     const id = digest(proposal);
     const finalized = () => this.membership.hasFinalized(proposal);
-    if (finalized()) { await this.membershipPersistence; return; }
+    if (finalized()) { await this.awaitCertificate(proposal); return; }
     this.membership.checkVote(proposal, vote);
     const pending = this.proposals.get(id) ?? { proposal, votes: [] };
     const previous = pending.votes.find(item => item.key === vote.key);
@@ -156,7 +165,7 @@ export class KitchenSession extends EventEmitter {
     this.proposals.set(id, pending); await this.saveProposals();
     // Local and received votes can yield to the same durable write. A valid
     // certificate or history sync may have finalized this exact proposal.
-    if (finalized()) { await this.membershipPersistence; return; }
+    if (finalized()) { await this.awaitCertificate(proposal); return; }
     const majority = this.membership.state.locked ? Math.floor(this.membership.state.members.length / 2) + 1 : 1;
     if ([true, false].some(approved => pending.votes.filter(item => item.approve === approved).length >= majority)) {
       this.membership.commit(this.membership.certify(proposal, pending.votes)); await this.persist();
@@ -172,7 +181,9 @@ export class KitchenSession extends EventEmitter {
     const value = ProjectPolicySchema.parse(policy);
     // Commit the local choice before installing it; an I/O failure cannot silently grant work.
     const next = this.persistence.then(async () => {
-      await this.store.saveSettings({ ...this.settings, projectPolicy: value });
+      const saved = { ...this.settings, projectPolicy: value };
+      await this.store.saveSettings(saved);
+      this.durableMembershipEpoch = Math.max(this.durableMembershipEpoch, saved.history.length);
       this.settings.projectPolicy = value; await this.engine.setProjectPolicy(value);
     });
     this.persistence = next.catch(() => {}); return next;

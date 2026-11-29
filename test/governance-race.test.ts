@@ -32,12 +32,15 @@ async function fixture(t: TestContext) {
 }
 
 test('concurrent valid votes finalize once and certified replay cannot reopen a proposal', async t => {
-  const { record, proposal, votes, session, membership, identities } = await fixture(t);
+  const { record, proposal, votes, session, membership, identities, store } = await fixture(t);
   await Promise.all(votes.map(vote => record(proposal, vote)));
   assert.equal(session.membership.state.epoch, membership.state.epoch + 1);
   assert.equal(session.membership.has(identities[2]!.key), false);
   await record(proposal, votes[0]!); assert.equal(session.proposals.size, 0);
   assert.equal(session.membership.state.epoch, membership.state.epoch + 1);
+  store.saveSettings = async () => { throw Error('unrelated later settings failure'); };
+  await assert.rejects(session.persist(), /unrelated later settings failure/);
+  await record(proposal, votes[0]!);
   Object.defineProperty(session.membership, 'history', { get() { throw Error('Replay scanned all history'); } });
   await record(proposal, votes[0]!);
 });
