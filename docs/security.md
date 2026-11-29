@@ -46,6 +46,12 @@
   so byte limits also bound buffered chunk counts. TCP fragmentation is handled
   separately by the frame decoder. These limits reduce resource exhaustion;
   they do not make an approved peer trustworthy.
+- Private transfers expire after **30 seconds without a valid chunk** or
+  **5 minutes overall**. At most four are received concurrently. Accepted task
+  input has an **11-minute setup window**, checked by the health loop; malformed
+  setup cannot commit a prompt or retain a permanently occupied cook slot.
+  Repeated checkpoints reuse a verified per-attempt file instead of retaining
+  another archive. An explicitly selected cook stays reserved while offline.
 
 See [harness setup and truthful allowance support](harnesses.md). Container
 account allowance stays **unknown**; host-account quotas are not reused.

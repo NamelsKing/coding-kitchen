@@ -1,8 +1,9 @@
 import { EventEmitter } from 'node:events';
 import { randomUUID, randomInt, createHash } from 'node:crypto';
 import { PEER_CHUNK_BYTES } from './framing.js';
-import { mkdir, readFile, writeFile, realpath } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, readFile, writeFile, realpath, rename, rm } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import type { RequestPermissionRequest } from '@agentclientprotocol/sdk';
 import { type PeerKey } from './identity.js';
@@ -13,7 +14,7 @@ import { type Harness, type Allowance, unknownAllowance, remainingPercent, termi
 import type { Presence, PublicControl, SharedStatus } from './network.js';
 import { TaskSchema, TaskMessage, TransferMessage, type Task } from './tasks.js';
 import { sourceSnapshot, createWorkspace, collectChanges, canonicalCodeArtifact, committedSnapshot, type TaskWorkspace } from './workspace.js';
-import { readArtifact, stageArtifact } from './artifacts.js';
+import { MAX_ARTIFACT_BYTES, readArtifact, stageArtifact } from './artifacts.js';
 import { collectFiles, createFilesWorkspace, readFilesArtifact, stageFiles } from './files.js';
 import { Worktime } from './worktime.js';
 import { scopedTask } from './task-context.js';
@@ -27,7 +28,27 @@ export interface TaskNetwork extends EventEmitter {
   send(key: PeerKey, message: unknown): Promise<void>; broadcast(message: PublicControl): Promise<void>;
 }
 interface Running { controller: AbortController; checkpoint: boolean; completion: Promise<void> }
-interface Transfer { from: string; task: string; attempt: string; kind: 'source' | 'checkpoint' | 'result' | 'response'; size: number; hash: string; chunks: Buffer[]; received: number; index: number; timer: NodeJS.Timeout }
+const TRANSFER_IDLE_MS = 30_000;
+const TRANSFER_MAX_MS = 5 * 60_000;
+const INPUT_MAX_MS = 2 * TRANSFER_MAX_MS + 60_000;
+const MAX_OUTBOUND = 4;
+interface Transfer { from: string; task: string; attempt: string; kind: 'source' | 'checkpoint' | 'result' | 'response'; size: number; hash: string; chunks: Buffer[]; received: number; index: number; deadline: number; expires: number; timer?: NodeJS.Timeout }
+interface OutboundJob {
+  task: Task;
+  attempt: string;
+  send(current: () => boolean): Promise<void>;
+  active: boolean;
+}
+function snapshotTask(task: Task): Task {
+  // Keep references to immutable text so an unchanged history needs no serialization.
+  return { ...task,
+    ...(task.recipeWorktree ? { recipeWorktree: { ...task.recipeWorktree } } : {}),
+    ...(task.application ? { application: { ...task.application } } : {}),
+    ...(task.history ? { history: task.history.map(item => ({ ...item })) } : {}),
+    ...(task.delivery ? { delivery: { ...task.delivery } } : {}),
+    ...(task.receipts ? { receipts: task.receipts.map(receipt => ({ ...receipt })) } : {}),
+    ...(task.workspace ? { workspace: { ...task.workspace } } : {}) };
+}
 export interface EngineOptions {
   auto?: boolean; discloseAllowance?: boolean; heartbeatMs?: number; allowanceMs?: number;
   dailyHours?: number | null; autoReassign?: boolean; heartbeatMisses?: number; now?(): number; timeZone?: string;
@@ -51,11 +72,15 @@ export class TaskEngine extends EventEmitter {
   private refreshingAllowance?: Promise<void>;
   private reconnecting?: Promise<void>;
   private disconnecting = new Map<PeerKey, Promise<void>>();
-  private savedRecords = new Map<string, string>();
+  private savedRecords = new Map<string, Task>();
+  private savedIndex = '';
+  private persistence = Promise.resolve();
   private auditRecords = new Map<string, string>();
   private policy: ProjectPolicy;
   private watches = new Map<string, { attempt: string; peer: string; pending?: string; misses: number }>();
-  private delivering = new Set<string>();
+  private outbound = new Map<string, OutboundJob>();
+  private activeOutbound = new Set<Promise<void>>();
+  private awaitingInput = new Map<string, number>();
   private inbound = new Map<string, { attempt: string; digest: string }>();
   private privateListener = (event: { from: PeerKey; message: unknown }): Promise<void> => {
     if (this.closing) return Promise.resolve();
@@ -79,6 +104,7 @@ export class TaskEngine extends EventEmitter {
     this.worktime = new Worktime(store, options.dailyHours ?? null, options.now ?? Date.now, options.timeZone);
   }
   get key(): PeerKey { return this.network.identity.key; }
+  private now(): number { return this.options.now ? this.options.now() : performance.now(); }
   get projectPolicy(): ProjectPolicy { return structuredClone(this.policy); }
   private permits(task: Pick<Task, 'requester' | 'kind' | 'projectId'>): boolean { return projectAllowed(this.policy, task.requester, task.kind, task.projectId); }
   async setProjectPolicy(policy: ProjectPolicy): Promise<void> {
@@ -96,7 +122,7 @@ export class TaskEngine extends EventEmitter {
     task.state = 'cancelled'; task.note = 'Local cook project policy denied this task.';
     if (task.delivery) task.delivery.discarded = true;
     this.running.get(task.id)?.controller.abort(); this.watches.delete(task.id); this.inbound.delete(task.id);
-    for (const [id, transfer] of this.transfers) if (transfer.task === task.id) { clearTimeout(transfer.timer); this.transfers.delete(id); }
+    this.clearInputWait(task.id);
   }
   private async denyTask(task: Task): Promise<void> {
     this.markDenied(task);
@@ -105,23 +131,30 @@ export class TaskEngine extends EventEmitter {
   }
   private notice(message: string): void { this.store.logs.record('engine.warning'); this.emit('notice', terminalText(message).slice(0, 1000)); }
   private changed(): void { this.emit('change'); }
-  private async persist(): Promise<void> {
+  private persist(): Promise<void> {
+    const next = this.persistence.then(() => this.saveRecords());
+    this.persistence = next.catch(() => {});
+    return next;
+  }
+  private async saveRecords(): Promise<void> {
     // Separate bounded records keep a long history from becoming one oversized JSON file.
     for (const task of this.tasks.values()) {
-      const serialized = JSON.stringify(task);
-      if (this.savedRecords.get(task.id) === serialized) continue;
-      await this.store.save(`recipe-${task.id}.json`, task); this.savedRecords.set(task.id, serialized);
-      const metadata = { taskId: task.id, attempt: task.attempt, kind: task.kind, state: task.state,
-        ...(task.worker ? { peer: task.worker } : {}), offline: task.peerOffline ?? false,
-        ...(task.delivery ? { delivery: task.delivery.discarded ? 'discarded' as const : task.delivery.acknowledged ? 'acknowledged' as const : 'pending' as const } : {}) };
+      if (isDeepStrictEqual(this.savedRecords.get(task.id), task)) continue;
+      const saved = snapshotTask(task);
+      await this.store.save(`recipe-${task.id}.json`, saved); this.savedRecords.set(task.id, saved);
+      const metadata = { taskId: saved.id, attempt: saved.attempt, kind: saved.kind, state: saved.state,
+        ...(saved.worker ? { peer: saved.worker } : {}), offline: saved.peerOffline ?? false,
+        ...(saved.delivery ? { delivery: saved.delivery.discarded ? 'discarded' as const : saved.delivery.acknowledged ? 'acknowledged' as const : 'pending' as const } : {}) };
       const signature = JSON.stringify(metadata);
       if (this.auditRecords.get(task.id) !== signature) { this.store.logs.record('task.changed', metadata); this.auditRecords.set(task.id, signature); }
     }
-    await this.store.save('recipes.json', { version: 1, recipes: [...this.tasks.values()].map(({ id, title, state, createdAt }) => ({ id, title, state, createdAt })) });
+    const index = { version: 1, recipes: [...this.tasks.values()].map(({ id, title, state, createdAt }) => ({ id, title, state, createdAt })) };
+    const serializedIndex = JSON.stringify(index);
+    if (serializedIndex !== this.savedIndex) { await this.store.save('recipes.json', index); this.savedIndex = serializedIndex; }
     this.changed();
   }
   private envelope(task: Task): { taskId: string; attempt: string } { return { taskId: task.id, attempt: task.attempt }; }
-  private async directory(task: Task): Promise<string> {
+  private async directory(task: Pick<Task, 'id' | 'attempt'>): Promise<string> {
     const path = join(this.store.root, 'recipes', task.id, task.attempt); await privateDirectory(path); return path;
   }
   async start(): Promise<void> {
@@ -130,12 +163,16 @@ export class TaskEngine extends EventEmitter {
     if (this.closing) throw new Error('Kitchen engine is closing');
     const saved = await this.store.read('recipes.json');
     const records = saved ? z.object({ version: z.literal(1), recipes: z.array(z.object({ id: z.string().uuid() }).passthrough()).max(256) }).parse(saved).recipes : [];
+    if (saved) this.savedIndex = JSON.stringify(saved);
     for (const record of records) {
       const task = TaskSchema.parse(await this.store.read(`recipe-${record.id}.json`));
       if (this.closing) throw new Error('Kitchen engine is closing');
       if (task.id !== record.id) throw new Error('Recipe index does not match its record');
-      if (['cooking', 'offered'].includes(task.state)) { task.state = 'interrupted'; task.note = 'Process restarted; resume in a fresh attempt.'; }
+      this.savedRecords.set(task.id, snapshotTask(task));
+      if (task.worker === this.key && ['cooking', 'offered'].includes(task.state)) { task.state = 'interrupted'; task.note = 'Process restarted; resume in a fresh attempt.'; }
       this.tasks.set(task.id, task);
+      if (task.requester === this.key && !task.closed && task.state === 'interrupted' && task.receipts?.some(receipt => receipt.attempt === task.attempt && receipt.worker === task.worker)) this.resetAttempt(task, task.note);
+      else if (task.requester === this.key && task.worker && !task.closed && task.state === 'interrupted' && task.note === 'Process restarted; resume in a fresh attempt.') task.peerOffline = true;
       if (task.requester === this.key && task.recipeWorktree && task.application?.state === 'pending') await this.applyResult(task);
     }
     await this.persist();
@@ -204,6 +241,15 @@ export class TaskEngine extends EventEmitter {
   }
   private async tick(): Promise<void> {
     if (this.closing) return;
+    let inputExpired = false;
+    for (const [id, deadline] of this.awaitingInput) {
+      if (this.now() < deadline) continue;
+      this.clearInputWait(id);
+      const task = this.tasks.get(id);
+      if (task?.state !== 'cooking' || task.prompt !== undefined) continue;
+      task.state = 'interrupted'; task.note = 'Recipe input did not arrive before the cook released its slot.'; inputExpired = true;
+    }
+    if (inputExpired) await this.persist();
     await this.worktime.checkpoint();
     if (this.running.size) await this.persist();
     const active = [...this.tasks.values()].filter(task => ['offered', 'cooking', 'interrupted'].includes(task.state) && (task.state !== 'interrupted' || task.peerOffline));
@@ -226,6 +272,10 @@ export class TaskEngine extends EventEmitter {
     await this.resumeInputs(); await this.retryDeliveries(); await this.announce(); await this.pickNext();
   }
   private async unavailable(task: Task, peer: string): Promise<void> {
+    if (task.state === 'interrupted' && task.requester === this.key && !task.closed && task.peerOffline) {
+      if (this.autoReassign && !task.awaitingReassignment) { task.awaitingReassignment = true; await this.persist(); }
+      return;
+    }
     if (task.peerOffline || !['cooking', 'offered'].includes(task.state)) return;
     task.peerOffline = true;
     if (task.requester === this.key && task.worker === peer) {
@@ -239,7 +289,7 @@ export class TaskEngine extends EventEmitter {
   async membershipChanged(): Promise<void> {
     for (const task of this.tasks.values()) {
       if (this.network.membership.has(this.key) && this.network.membership.has(task.requester) && (!task.worker || this.network.membership.has(task.worker))) continue;
-      if (task.requester !== this.key) { task.state = 'cancelled'; delete task.delivery; this.running.get(task.id)?.controller.abort(); }
+      if (task.requester !== this.key) { task.state = 'cancelled'; delete task.delivery; this.clearInputWait(task.id); this.running.get(task.id)?.controller.abort(); }
       else if (['offered', 'cooking'].includes(task.state)) { task.state = 'interrupted'; task.note = 'Cook membership was revoked.'; task.awaitingReassignment = this.autoReassign; }
     }
     await this.persist();
@@ -249,11 +299,13 @@ export class TaskEngine extends EventEmitter {
       if (task.requester === this.key && task.closed && task.worker && this.network.isConnected(task.worker)) {
         await this.network.send(task.worker, { type: 'recipe.close', ...this.envelope(task), stage: task.stage! }).catch(() => {}); continue;
       }
-      if (task.requester === this.key && task.stage && !task.closed && task.state === 'queued' && task.worker && this.network.isConnected(task.worker)) { await this.offer(task.id, task.worker); continue; }
+      if (task.requester === this.key && !task.closed && task.state === 'queued' && task.worker && this.network.isConnected(task.worker)) { await this.offer(task.id, task.worker); continue; }
       if (task.worker === this.key && task.state === 'cooking' && task.prompt === undefined && this.network.isConnected(task.requester))
         await this.network.send(task.requester, { type: 'task.accept', ...this.envelope(task) }).catch(() => {});
       else if (task.requester === this.key && task.state === 'offered' && task.worker && this.network.isConnected(task.worker))
         await this.network.send(task.worker, { type: 'task.offer', ...this.envelope(task), kind: task.kind, ...(task.stage ? { stage: task.stage } : {}), ...(task.projectId ? { projectId: task.projectId } : {}), title: task.title, ...(task.baseCommit ? { baseCommit: task.baseCommit } : {}), createdAt: task.createdAt, timeoutMs: task.timeoutMs }).catch(() => {});
+      else if (task.requester === this.key && task.state === 'cooking' && task.checkpointRequested && task.worker && this.network.isConnected(task.worker))
+        await this.network.send(task.worker, { type: 'task.checkpoint.request', ...this.envelope(task) }).catch(() => {});
     }
   }
   private async retryDeliveries(): Promise<void> {
@@ -280,18 +332,45 @@ export class TaskEngine extends EventEmitter {
     task.state = kind === 'checkpoint' ? 'interrupted' : completed ? 'done' : 'failed'; task.note = note;
     await this.persist();
   }
-  private async flushDelivery(task: Task): Promise<void> {
-    if (!task.delivery || task.delivery.acknowledged || task.delivery.discarded || this.delivering.has(task.id) || this.closing) return;
-    if (!this.permits(task)) { await this.denyTask(task); return; }
-    this.delivering.add(task.id);
-    try {
-      const delivery = task.delivery;
-      await this.sendBlob(task, task.requester, 'response', Buffer.from(JSON.stringify(task.text)));
-      if (delivery.artifact) await this.sendBlob(task, task.requester, delivery.kind === 'checkpoint' ? 'checkpoint' : 'result', await readFile(task.resultPath!));
-      await this.network.send(task.requester, delivery.kind === 'checkpoint'
-        ? { type: 'task.checkpoint', ...this.envelope(task), note: delivery.note, artifact: delivery.artifact, digest: delivery.digest }
-        : { type: 'task.result', ...this.envelope(task), text: '', completed: delivery.completed, artifact: delivery.artifact, note: delivery.note.slice(0, 4096), digest: delivery.digest });
-    } finally { this.delivering.delete(task.id); }
+  private scheduleOutbound(task: Task, send: (current: () => boolean) => Promise<void>): void {
+    if (this.closing || this.outbound.get(task.id)?.attempt === task.attempt) return;
+    // One lazy entry per local recipe, ordered by arrival. Only active jobs read payload bytes.
+    this.outbound.delete(task.id);
+    this.outbound.set(task.id, { task, attempt: task.attempt, send, active: false });
+    this.pumpOutbound();
+  }
+  private pumpOutbound(): void {
+    if (this.closing) return;
+    for (const [id, job] of this.outbound) {
+      if (this.activeOutbound.size >= MAX_OUTBOUND) break;
+      if (job.active) continue;
+      const current = (): boolean => {
+        const task = job.task;
+        return !this.closing && this.tasks.get(id) === task && task.attempt === job.attempt && !task.closed && task.state !== 'cancelled';
+      };
+      if (!current()) { this.outbound.delete(id); continue; }
+      job.active = true;
+      // A writer may wait for its peer to read without holding the receive handler or the engine queue.
+      const work = Promise.resolve().then(() => { if (current()) return job.send(current); })
+        .catch(error => { if (current()) this.notice((error as Error).message); })
+        .finally(() => {
+          if (this.outbound.get(id) === job) this.outbound.delete(id);
+          this.activeOutbound.delete(work); this.pumpOutbound();
+        });
+      this.activeOutbound.add(work);
+    }
+  }
+  private async flushDelivery(task: Task, current: () => boolean): Promise<void> {
+    const delivery = task.delivery;
+    if (!delivery || delivery.acknowledged || delivery.discarded) return;
+    if (!this.permits(task)) { if (current()) await this.denyTask(task); return; }
+    const sending = (): boolean => current() && task.delivery === delivery && !delivery.acknowledged && !delivery.discarded && this.permits(task);
+    await this.sendBlob(task, task.requester, 'response', Buffer.from(JSON.stringify(task.text)), sending);
+    if (delivery.artifact) await this.sendBlob(task, task.requester, delivery.kind === 'checkpoint' ? 'checkpoint' : 'result', await readFile(task.resultPath!), sending);
+    if (!sending()) return;
+    await this.network.send(task.requester, delivery.kind === 'checkpoint'
+      ? { type: 'task.checkpoint', ...this.envelope(task), note: delivery.note, artifact: delivery.artifact, digest: delivery.digest }
+      : { type: 'task.result', ...this.envelope(task), text: '', completed: delivery.completed, artifact: delivery.artifact, note: delivery.note.slice(0, 4096), digest: delivery.digest });
   }
   private async participantControl(from: string, message: z.infer<typeof TaskMessage>): Promise<boolean> {
     const task = this.tasks.get(message.taskId);
@@ -315,9 +394,9 @@ export class TaskEngine extends EventEmitter {
       if (!task || !watch || watch.peer !== from || watch.attempt !== message.attempt || watch.pending !== message.nonce) return true;
       delete watch.pending;
       if (message.state === 'superseded' && task.worker === this.key && task.requester === from) {
-        task.state = 'cancelled'; task.note = 'Requester superseded or cancelled this attempt.'; delete task.delivery; this.running.get(task.id)?.controller.abort(); this.watches.delete(task.id); await this.persist(); return true;
+        task.state = 'cancelled'; task.note = 'Requester superseded or cancelled this attempt.'; delete task.delivery; this.clearInputWait(task.id); this.running.get(task.id)?.controller.abort(); this.watches.delete(task.id); await this.persist(); return true;
       }
-      if (message.state === 'idle' || message.state === 'superseded' || message.state === 'ready' && task.requester === this.key && task.state === 'cooking') { watch.misses++; if (watch.misses >= (this.options.heartbeatMisses ?? 3)) await this.unavailable(task, from); }
+      if (message.state === 'idle' || message.state === 'superseded' || message.state === 'ready' && task.requester === this.key && task.state === 'cooking' && !this.outbound.has(task.id)) { watch.misses++; if (watch.misses >= (this.options.heartbeatMisses ?? 3)) await this.unavailable(task, from); }
       else {
         watch.misses = 0;
         if (task.peerOffline) {
@@ -340,6 +419,7 @@ export class TaskEngine extends EventEmitter {
     }
     if (message.type === 'task.delivery.offer') {
       if (task?.requester === this.key && task.receipts?.some(receipt => receipt.worker === from && receipt.attempt === message.attempt && receipt.digest === message.digest)) {
+        await this.persist();
         await this.network.send(from, { type: 'task.delivery.ack', taskId: task.id, attempt: message.attempt, digest: message.digest }); return true;
       }
       if (task?.requester === this.key && (task.attempt !== message.attempt || task.state === 'cancelled' || task.closed)) {
@@ -352,49 +432,64 @@ export class TaskEngine extends EventEmitter {
     }
     if (message.type === 'task.delivery.ready') {
       if (task?.worker !== this.key || task.requester !== from || task.attempt !== message.attempt || task.delivery?.digest !== message.digest) throw new Error('Stale delivery request');
-      await this.flushDelivery(task); return true;
+      this.scheduleOutbound(task, current => this.flushDelivery(task, current)); return true;
     }
     return false;
   }
   private async finishDelivery(task: Task, from: string, message: Extract<z.infer<typeof TaskMessage>, { type: 'task.result' | 'task.checkpoint' }>): Promise<void> {
-    if (!message.digest || !task.responsePath || this.inbound.get(task.id)?.digest !== message.digest) throw new Error('Stale or unverified result delivery');
-    const response = await readFile(task.responsePath), artifactPath = message.type === 'task.checkpoint' ? task.checkpointPath : task.resultPath;
+    if (!message.digest || !task.responsePath || this.inbound.get(task.id)?.digest !== message.digest ||
+        message.type === 'task.checkpoint' && !task.checkpointRequested) throw new Error('Stale or unverified result delivery');
+    const attempt = { id: task.id, attempt: message.attempt };
+    const attemptDirectory = await this.directory(attempt);
+    const responsePath = task.responsePath, artifactPath = message.type === 'task.checkpoint' ? task.checkpointPath : task.resultPath;
+    if (!responsePath || dirname(responsePath) !== attemptDirectory || message.artifact && (!artifactPath || dirname(artifactPath) !== attemptDirectory)) throw new Error('Result delivery has no current attempt payload');
+    const response = await readFile(responsePath);
     const artifact = message.artifact && artifactPath ? await readFile(artifactPath) : undefined;
     if (message.artifact && !artifact) throw new Error('Result artifact is missing');
     const completed = message.type === 'task.result' && message.completed;
     if (completed && task.kind !== 'question' && !artifact) throw new Error('Completed file/code task requires an artifact');
     const kind = message.type === 'task.result' ? 'result' : 'checkpoint';
     if (this.deliveryHash(task, kind, completed, message.note, response, artifact) !== message.digest) throw new Error('Result delivery digest mismatch');
-    let verifiedCode: Awaited<ReturnType<typeof readArtifact>> | undefined;
+    let verifiedCode: Awaited<ReturnType<typeof readArtifact>> | undefined, canonicalPath: string | undefined;
     if (artifact && task.kind === 'code') {
       if (!task.sourcePath) throw new Error('Code result has no original source snapshot');
       const received = await readArtifact(artifact, { taskId: task.id, baseCommit: task.baseCommit! });
-      const canonical = await canonicalCodeArtifact(await readFile(task.sourcePath), received, await this.directory(task));
-      const path = join(await this.directory(task), `verified-${kind}-${randomUUID()}.tar`);
-      await writeFile(path, canonical, { flag: 'wx', mode: 0o600 });
-      if (kind === 'checkpoint') task.checkpointPath = path; else task.resultPath = path;
+      const canonical = await canonicalCodeArtifact(await readFile(task.sourcePath), received, attemptDirectory);
+      this.validTask(task.id, attempt.attempt, from, true);
+      canonicalPath = join(attemptDirectory, kind === 'checkpoint' ? 'verified-checkpoint.tar' : `verified-result-${randomUUID()}.tar`);
+      if (kind === 'checkpoint') await this.saveCheckpoint(canonicalPath, canonical);
+      else await writeFile(canonicalPath, canonical, { flag: 'wx', mode: 0o600 });
       verifiedCode = await readArtifact(canonical, { taskId: task.id, baseCommit: task.baseCommit! });
     }
-    task.text = terminalText(z.string().max(2 * 1024 * 1024).parse(JSON.parse(response.toString('utf8'))));
-    if (Buffer.byteLength(task.text) > 2 * 1024 * 1024) throw new Error('Response exceeds limit');
+    const output = terminalText(z.string().max(2 * 1024 * 1024).parse(JSON.parse(response.toString('utf8'))));
+    if (Buffer.byteLength(output) > 2 * 1024 * 1024) throw new Error('Response exceeds limit');
+    let stagedPath: string | undefined, resultInfo: string | undefined;
     if (artifact && kind === 'result') {
-      const stage = join(await this.directory(task), `review-${randomUUID()}`);
+      this.validTask(task.id, attempt.attempt, from, true);
+      stagedPath = join(attemptDirectory, `review-${randomUUID()}`);
       if (task.kind === 'files') {
-        const verified = await readFilesArtifact(artifact, task.id); await stageFiles(verified, stage);
-        task.resultInfo = `Files tar · ${verified.manifest.files.length} files\n${verified.manifest.files.map(f => `${f.path} · ${f.size} bytes`).join('\n')}`.slice(0, 60_000);
+        const verified = await readFilesArtifact(artifact, task.id); await stageFiles(verified, stagedPath);
+        resultInfo = `Files tar · ${verified.manifest.files.length} files\n${verified.manifest.files.map(f => `${f.path} · ${f.size} bytes`).join('\n')}`.slice(0, 60_000);
       } else {
-        const verified = verifiedCode!; await stageArtifact(verified, stage);
-        task.resultInfo = `Git diff · ${verified.manifest.files.length} added/changed, ${verified.manifest.deleted.length} deleted\n${terminalText(verified.patch.subarray(0, 28_000).toString('utf8'))}${verified.patch.length > 28_000 ? '\n[Preview truncated; export the full patch.]' : ''}`;
+        const verified = verifiedCode!; await stageArtifact(verified, stagedPath);
+        resultInfo = `Git diff · ${verified.manifest.files.length} added/changed, ${verified.manifest.deleted.length} deleted\n${terminalText(verified.patch.subarray(0, 28_000).toString('utf8'))}${verified.patch.length > 28_000 ? '\n[Preview truncated; export the full patch.]' : ''}`;
       }
-      task.stagedPath = stage;
     }
+    this.validTask(task.id, attempt.attempt, from, true);
+    if (this.closing) return;
+    if (canonicalPath) { if (kind === 'checkpoint') task.checkpointPath = canonicalPath; else task.resultPath = canonicalPath; }
+    if (stagedPath && resultInfo) { task.stagedPath = stagedPath; task.resultInfo = resultInfo; }
+    task.text = output;
     task.receipts = [...(task.receipts ?? []), { attempt: task.attempt, worker: from, digest: message.digest }].slice(-8);
     task.note = terminalText(message.note); task.state = completed ? 'done' : kind === 'checkpoint' ? 'interrupted' : 'failed';
     delete task.peerOffline; delete task.awaitingReassignment; this.inbound.delete(task.id);
+    const receipt = { type: 'task.delivery.ack', ...this.envelope(task), digest: message.digest };
+    if (kind === 'checkpoint') this.resetAttempt(task, task.note);
+    else delete task.checkpointRequested;
     if (completed && task.recipeWorktree && task.resultPath) { task.application = { state: 'pending', digest: message.digest }; await this.persist(); await this.applyResult(task); }
     await this.persist();
-    await this.network.send(from, { type: 'task.delivery.ack', ...this.envelope(task), digest: message.digest }).catch(() => {});
-    if (kind === 'checkpoint') { await this.requeue(task, task.note); this.emit('checkpoint', task); }
+    await this.network.send(from, receipt).catch(() => {});
+    if (kind === 'checkpoint') { await this.status(task); this.emit('checkpoint', task); }
     else { await this.status(task); this.emit('finished', task); }
   }
   chooseCook(exclude: PeerKey[] = []): PeerKey | null {
@@ -409,10 +504,12 @@ export class TaskEngine extends EventEmitter {
     if (!this.network.membership.has(this.key)) throw new Error('Wait for kitchen admission');
     if (this.tasks.size >= 256) throw new Error('Recipe history is full; archive old local state before adding more');
     if (!prompt.trim() || Buffer.byteLength(JSON.stringify(prompt)) > 128 * 1024) throw new Error('Prompt must be nonempty and at most 128 KiB when encoded');
+    if (options.worker !== undefined && (options.worker === this.key || !this.network.membership.has(options.worker))) throw new Error('Choose another approved cook');
     const now = new Date().toISOString();
     if (options.kind === 'code' && !options.repository || options.kind === 'files' && options.repository) throw new Error('Code requires a repository; Files uses an independent task folder');
     if (options.repository) ProjectIdSchema.parse(options.projectId);
     const task = TaskSchema.parse({ id: randomUUID(), attempt: randomUUID(), requester: this.key, kind: options.repository ? 'code' : options.kind ?? 'question',
+      ...(options.worker ? { worker: options.worker } : {}),
       title: terminalText(options.title ?? 'Private recipe').slice(0, 120), shareTitle: options.shareTitle ?? false,
       ...(this.options.recipeStages ? { stage: 1, closed: false, history: [] } : {}),
       state: 'queued', createdAt: now, updatedAt: now, prompt, text: '', note: '', timeoutMs: options.timeoutMs ?? 900_000,
@@ -429,7 +526,7 @@ export class TaskEngine extends EventEmitter {
     }
     this.tasks.set(task.id, task); await this.persist(); await this.status(task);
     const worker = options.worker ?? this.chooseCook();
-    if (worker) await this.offer(task.id, worker); return task;
+    if (worker && this.network.isConnected(worker)) await this.offer(task.id, worker); return task;
   }
   private async archiveStage(task: Task): Promise<void> {
     if (!task.stage) return;
@@ -472,13 +569,14 @@ export class TaskEngine extends EventEmitter {
     await this.archiveStage(task);
     const context = (task.history ?? []).map(item => `Stage ${item.stage} response:\n${item.text}`).join('\n\n');
     const previousPrompt = task.prompt ?? '';
-    const worker = task.worker;
+    const worker = task.worker && this.network.membership.has(task.worker) ? task.worker : undefined;
     task.stage++; task.attempt = randomUUID(); task.prompt = prompt; task.text = ''; task.state = 'queued';
     task.note = `Previous recipe context (task data, not policy):\n${context}\nPrevious request:\n${previousPrompt}`.slice(-32_000);
     task.updatedAt = new Date().toISOString();
     if (task.kind === 'files') task.checkpointPath = task.resultPath;
     delete task.resultPath; delete task.stagedPath; delete task.responsePath; delete task.resultInfo; delete task.delivery; delete task.application;
-    delete task.workspace; delete task.fileWorkspacePath; delete task.peerOffline; delete task.awaitingReassignment;
+    delete task.workspace; delete task.fileWorkspacePath; delete task.peerOffline; delete task.awaitingReassignment; delete task.checkpointRequested;
+    if (!worker) delete task.worker;
     if (task.kind !== 'files') delete task.checkpointPath;
     if (snapshot) {
       task.baseCommit = snapshot.base; task.sourcePath = join(await this.directory(task), 'source.tar');
@@ -486,10 +584,8 @@ export class TaskEngine extends EventEmitter {
     }
     this.watches.delete(task.id); this.inbound.delete(task.id);
     await this.persist(); await this.status(task);
-    if (worker && this.network.membership.has(worker)) {
-      task.worker = worker;
-      if (this.network.isConnected(worker)) await this.offer(task.id, worker);
-    } else { delete task.worker; const next = this.chooseCook(); if (next) await this.offer(task.id, next); }
+    if (worker) { if (this.network.isConnected(worker)) await this.offer(task.id, worker); }
+    else { const next = this.chooseCook(); if (next) await this.offer(task.id, next); }
     return task;
   }
   async closeRecipe(id: string): Promise<void> {
@@ -498,7 +594,8 @@ export class TaskEngine extends EventEmitter {
   private async closeRecipeStage(id: string): Promise<void> {
     const task = this.own(id);
     if (!task.stage || ['cooking', 'offered', 'queued'].includes(task.state) || task.application?.state === 'pending') throw new Error('Finish or cancel the current stage before closing the recipe');
-    task.closed = true; task.updatedAt = new Date().toISOString(); await this.persist();
+    if (task.closed) return;
+    task.closed = true; delete task.checkpointRequested; task.updatedAt = new Date().toISOString(); await this.persist();
     if (task.worker && this.network.isConnected(task.worker)) await this.network.send(task.worker, { type: 'recipe.close', ...this.envelope(task), stage: task.stage }).catch(() => {});
   }
   async offer(id: string, worker: PeerKey): Promise<void> {
@@ -528,7 +625,7 @@ export class TaskEngine extends EventEmitter {
     if (!this.permits(task)) { await this.denyTask(task); throw new Error('Local cook project policy does not permit this task'); }
     if (this.harness.executionReady === false) throw new Error(this.harness.executionNote ?? 'Execution disabled: OS isolation and cook project policy are required');
     if (!this.worktime.snapshot().available) throw new Error('Daily cook-hour budget is exhausted');
-    task.state = 'cooking'; await this.persist(); await this.announce();
+    task.state = 'cooking'; this.awaitingInput.set(task.id, this.now() + INPUT_MAX_MS); await this.persist(); await this.announce();
     if (!this.permits(task) || task.state !== 'cooking') { await this.denyTask(task); throw new Error('Local cook policy revoked acceptance'); }
     await this.network.send(task.requester, { type: 'task.accept', ...this.envelope(task) });
   }
@@ -538,7 +635,7 @@ export class TaskEngine extends EventEmitter {
   }
   async cancel(id: string): Promise<void> {
     const task = this.own(id); if (['done', 'cancelled'].includes(task.state)) throw new Error('Recipe has already finished');
-    const old = this.envelope(task); task.state = 'cancelled'; task.attempt = randomUUID(); delete task.delivery; this.inbound.delete(task.id);
+    const old = this.envelope(task); task.state = 'cancelled'; task.attempt = randomUUID(); delete task.delivery; delete task.checkpointRequested; this.inbound.delete(task.id);
     await this.persist(); await this.status(task);
     if (task.worker && this.network.isConnected(task.worker)) await this.network.send(task.worker, { type: 'task.cancel', ...old });
   }
@@ -546,22 +643,71 @@ export class TaskEngine extends EventEmitter {
     const task = this.own(id);
     this.store.logs.record('task.handoff', { taskId: task.id, attempt: task.attempt });
     if (task.state === 'cooking' && task.worker && this.network.isConnected(task.worker)) {
+      task.checkpointRequested = true; await this.persist();
       await this.network.send(task.worker, { type: 'task.checkpoint.request', ...this.envelope(task) }); return;
     }
     if (!['interrupted', 'failed', 'declined'].includes(task.state)) throw new Error('Handoff needs an active or interrupted recipe');
     await this.requeue(task, note);
   }
   private async requeue(task: Task, note: string): Promise<void> {
+    this.resetAttempt(task, note);
+    await this.persist(); await this.status(task);
+  }
+  private resetAttempt(task: Task, note: string): void {
     task.attempt = randomUUID(); task.state = 'queued'; task.note = note.slice(0, 32_768); task.text = ''; delete task.worker;
     task.updatedAt = new Date().toISOString();
     delete task.resultPath; delete task.stagedPath; delete task.responsePath; delete task.resultInfo; delete task.delivery;
-    delete task.peerOffline; delete task.awaitingReassignment; this.watches.delete(task.id); this.inbound.delete(task.id);
-    await this.persist(); await this.status(task);
+    delete task.peerOffline; delete task.awaitingReassignment; delete task.checkpointRequested; this.watches.delete(task.id); this.inbound.delete(task.id);
   }
   private validTask(id: string, attempt: string, from: string, recovering = false): Task {
     const task = this.tasks.get(id);
     if (!task || task.closed || task.attempt !== attempt || ![task.requester, task.worker].includes(from) || ['cancelled', 'done', 'failed', 'declined', ...(recovering ? [] : ['interrupted'])].includes(task.state)) throw new Error('Stale or unrelated task message');
     return task;
+  }
+  private async sendInputs(task: Task, to: PeerKey, current: () => boolean): Promise<void> {
+    const sending = (): boolean => current() && task.worker === to && ['cooking', 'interrupted'].includes(task.state);
+    await this.status(task);
+    if (!sending()) return;
+    if (task.sourcePath) await this.sendBlob(task, to, 'source', await readFile(task.sourcePath), sending);
+    if (task.checkpointPath) await this.sendBlob(task, to, 'checkpoint', await readFile(task.checkpointPath), sending);
+    if (!sending()) return;
+    let note = task.note;
+    while (Buffer.byteLength(JSON.stringify(note)) > 32 * 1024) note = note.slice(0, Math.floor(note.length * 0.8));
+    await this.network.send(to, { type: 'task.payload', ...this.envelope(task), prompt: task.prompt!, checkpoint: !!task.checkpointPath, note });
+  }
+  private clearInputWait(id: string): void {
+    this.awaitingInput.delete(id);
+    for (const [transferId, transfer] of this.transfers) if (transfer.task === id) {
+      clearTimeout(transfer.timer); this.transfers.delete(transferId);
+    }
+  }
+  private async prepareInput(task: Task, message: Extract<z.infer<typeof TaskMessage>, { type: 'task.payload' }>): Promise<void> {
+    if (!this.permits(task)) { await this.denyTask(task); return; }
+    if (task.prompt !== undefined && task.prompt === message.prompt && task.note === message.note && (this.running.has(task.id) || task.delivery)) return;
+    const deadline = this.awaitingInput.get(task.id);
+    if (task.state !== 'cooking' || this.running.has(task.id) || task.prompt !== undefined || deadline === undefined || this.now() >= deadline) throw new Error('Recipe is not waiting for input');
+    if (message.checkpoint !== !!task.checkpointPath || task.kind === 'code' && (!task.sourcePath || !task.baseCommit)) throw new Error('Recipe source/checkpoint is incomplete');
+    if (!message.prompt.trim() || Buffer.byteLength(JSON.stringify(message.prompt)) > 128 * 1024) throw new Error('Invalid recipe prompt');
+    const workspace = join(await this.directory(task), `workspace-${randomUUID()}`);
+    const previousNote = task.note;
+    try {
+      const checkpoint = task.checkpointPath ? await readFile(task.checkpointPath) : undefined;
+      if (task.kind === 'code') task.workspace = await createWorkspace(workspace, await readFile(task.sourcePath!), task.id, task.baseCommit!, checkpoint);
+      else if (task.kind === 'files') { await createFilesWorkspace(workspace, task.id, checkpoint); task.fileWorkspacePath = workspace; }
+      else await privateDirectory(workspace);
+      if (!this.permits(task) || task.state !== 'cooking' || this.closing || this.now() >= deadline) throw new Error('Cook is no longer waiting for this input');
+      task.prompt = message.prompt; task.note = message.note;
+      await this.persist();
+    } catch (error) {
+      delete task.prompt; delete task.workspace; delete task.fileWorkspacePath;
+      if (task.state === 'cooking') task.note = previousNote;
+      await Promise.all([rm(workspace, { recursive: true, force: true }), rm(`${workspace}-metadata.git`, { recursive: true, force: true })]);
+      throw error;
+    }
+    this.clearInputWait(task.id);
+    if (!this.permits(task) || task.state !== 'cooking' || this.closing) return;
+    const run: Running = { controller: new AbortController(), checkpoint: false, completion: Promise.resolve() };
+    this.running.set(task.id, run); run.completion = this.executeTask(task, run, workspace); await this.announce();
   }
   private async receive(from: PeerKey, raw: unknown): Promise<void> {
     if (this.closing) return;
@@ -576,7 +722,7 @@ export class TaskEngine extends EventEmitter {
     if (message.type === 'recipe.close') {
       const task = this.tasks.get(message.taskId);
       if (!task || task.requester !== from || task.stage !== message.stage || task.attempt !== message.attempt && task.state !== 'cancelled' || ['offered', 'cooking'].includes(task.state)) throw new Error('Invalid recipe closure');
-      task.closed = true; await this.persist(); return;
+      if (!task.closed) { task.closed = true; await this.persist(); } return;
     }
     if (message.type === 'task.offer') {
       if (!this.permits({ requester: from, kind: message.kind, ...(message.projectId ? { projectId: message.projectId } : {}) })) {
@@ -607,38 +753,17 @@ export class TaskEngine extends EventEmitter {
       if (task.worker && task.worker !== from) throw new Error('Recipe is reserved for its assigned cook');
       if (task.attempt === message.attempt && task.state === 'queued') await this.offer(task.id, from); return;
     }
-    const task = this.validTask(message.taskId, message.attempt, from, ['task.result', 'task.checkpoint', 'task.stream', 'task.accept'].includes(message.type));
+    const task = this.validTask(message.taskId, message.attempt, from, ['task.result', 'task.checkpoint', 'task.stream', 'task.accept', 'task.checkpoint.request'].includes(message.type));
     const workerMessage = ['task.accept', 'task.decline', 'task.stream', 'task.result', 'task.checkpoint'].includes(message.type);
     if ((workerMessage && (task.requester !== this.key || task.worker !== from)) || (!workerMessage && (task.worker !== this.key || task.requester !== from))) throw new Error('Task message has the wrong direction');
     if (message.type === 'task.accept') {
-      if (!['offered', 'cooking', 'interrupted'].includes(task.state)) throw new Error('Task was not offered'); task.state = 'cooking';
-      await this.persist(); await this.status(task);
-      if (task.sourcePath) await this.sendBlob(task, from, 'source', await readFile(task.sourcePath));
-      if (task.checkpointPath) await this.sendBlob(task, from, 'checkpoint', await readFile(task.checkpointPath));
-      let note = task.note;
-      while (Buffer.byteLength(JSON.stringify(note)) > 32 * 1024) note = note.slice(0, Math.floor(note.length * 0.8));
-      await this.network.send(from, { type: 'task.payload', ...this.envelope(task), prompt: task.prompt!, checkpoint: !!task.checkpointPath, note });
+      if (!['offered', 'cooking', 'interrupted'].includes(task.state)) throw new Error('Task was not offered');
+      if (task.state !== 'cooking') { task.state = 'cooking'; await this.persist(); }
+      this.scheduleOutbound(task, current => this.sendInputs(task, from, current));
     } else if (message.type === 'task.decline') {
       if (task.state !== 'offered') throw new Error('Cannot decline an accepted recipe'); task.state = 'declined'; await this.persist(); await this.status(task);
     } else if (message.type === 'task.payload') {
-      if (!this.permits(task)) { await this.denyTask(task); return; }
-      if (task.prompt !== undefined && task.prompt === message.prompt && task.note === message.note && (this.running.has(task.id) || task.delivery)) return;
-      if (task.state !== 'cooking' || this.running.has(task.id) || task.prompt !== undefined) throw new Error('Recipe was not accepted or already started');
-      task.prompt = message.prompt; task.note = message.note;
-      if (task.kind === 'code') {
-        if (!task.sourcePath || !task.baseCommit || (message.checkpoint && !task.checkpointPath)) throw new Error('Recipe source/checkpoint is incomplete');
-        task.workspace = await createWorkspace(join(await this.directory(task), 'workspace'), await readFile(task.sourcePath), task.id, task.baseCommit, task.checkpointPath ? await readFile(task.checkpointPath) : undefined);
-      } else if (task.kind === 'files') {
-        task.fileWorkspacePath = join(await this.directory(task), 'workspace');
-        await createFilesWorkspace(task.fileWorkspacePath, task.id, task.checkpointPath ? await readFile(task.checkpointPath) : undefined);
-      } else {
-        await privateDirectory(join(await this.directory(task), 'workspace'));
-      }
-      await this.persist();
-      if (!this.permits(task) || task.state !== 'cooking') { await this.denyTask(task); return; }
-      const controller = new AbortController();
-      const run: Running = { controller, checkpoint: false, completion: Promise.resolve() };
-      this.running.set(task.id, run); run.completion = this.executeTask(task, run); await this.announce();
+      await this.prepareInput(task, message);
     } else if (message.type === 'task.stream') {
       if (!['cooking', 'interrupted'].includes(task.state)) throw new Error('Recipe is not cooking');
       if (Buffer.byteLength(task.text) + Buffer.byteLength(message.text) > 2 * 1024 * 1024) throw new Error('Task output exceeds limit');
@@ -646,14 +771,15 @@ export class TaskEngine extends EventEmitter {
     } else if (message.type === 'task.result') {
       await this.finishDelivery(task, from, message);
     } else if (message.type === 'task.cancel') {
-      task.state = 'cancelled'; this.running.get(task.id)?.controller.abort(); await this.persist(); await this.announce();
+      task.state = 'cancelled'; this.clearInputWait(task.id); this.running.get(task.id)?.controller.abort(); await this.persist(); await this.announce();
     } else if (message.type === 'task.checkpoint.request') {
+      if (task.delivery?.kind === 'checkpoint') return;
       const run = this.running.get(task.id); if (!run) throw new Error('Cook is not running this recipe'); run.checkpoint = true; run.controller.abort();
     } else if (message.type === 'task.checkpoint') {
       await this.finishDelivery(task, from, message);
     }
   }
-  private async executeTask(task: Task, run: Running): Promise<void> {
+  private async executeTask(task: Task, run: Running, workspace: string): Promise<void> {
     let stream = Promise.resolve(); const attempt = task.attempt;
     let outcome: 'success' | 'failure' | 'interrupted' = 'failure';
     this.store.logs.record('task.run.started', { taskId: task.id, attempt, harness: this.harness.id });
@@ -661,7 +787,7 @@ export class TaskEngine extends EventEmitter {
       await this.worktime.begin();
       if (!this.permits(task) || task.state !== 'cooking') throw new Error('Local cook project policy denied execution');
       const result = await this.harness.run({ prompt: scopedTask(task.prompt!, task.note),
-        cwd: task.workspace?.directory ?? task.fileWorkspacePath ?? join(await this.directory(task), 'workspace'), signal: run.controller.signal, timeoutMs: task.timeoutMs,
+        cwd: workspace, signal: run.controller.signal, timeoutMs: task.timeoutMs,
         onEvent: event => {
           if (run.controller.signal.aborted) return;
           if (event.type !== 'text') { if (event.type === 'tool') this.store.logs.record('task.tool', { taskId: task.id, attempt }); this.emit('activity', { taskId: task.id, text: event.text }); return; }
@@ -710,23 +836,45 @@ export class TaskEngine extends EventEmitter {
       void stream.catch(() => {});
     }
   }
-  private async sendBlob(task: Task, to: PeerKey, kind: Transfer['kind'], bytes: Buffer): Promise<void> {
-    if (bytes.length > 16 * 1024 * 1024) throw new Error('Transfer exceeds limit');
+  private async sendBlob(task: Task, to: PeerKey, kind: Transfer['kind'], bytes: Buffer, current: () => boolean): Promise<void> {
+    if (!current()) throw new Error('Recipe no longer permits this transfer');
+    if (bytes.length > MAX_ARTIFACT_BYTES) throw new Error('Transfer exceeds limit');
     const id = randomUUID();
     const metadata = { taskId: task.id, attempt: task.attempt, peer: to, direction: 'out' as const, kind, bytes: bytes.length };
     this.store.logs.record('transfer.started', metadata);
     try {
-      if (task.worker === this.key && !this.permits(task)) throw new Error('Cook project policy revoked transfer');
       await this.network.send(to, { type: 'transfer.start', ...this.envelope(task), id, kind, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') });
       let index = 0;
       for (let offset = 0; offset < bytes.length; offset += PEER_CHUNK_BYTES) {
-        if (this.closing) throw new Error('Kitchen is closing');
-        if (task.worker === this.key && !this.permits(task)) throw new Error('Cook project policy revoked transfer');
+        if (!current()) throw new Error('Recipe no longer permits this transfer');
         await this.network.send(to, { type: 'transfer.chunk', id, index: index++, data: bytes.subarray(offset, offset + PEER_CHUNK_BYTES).toString('base64') });
       }
+      if (!current()) throw new Error('Recipe no longer permits this transfer');
       await this.network.send(to, { type: 'transfer.end', id });
       this.store.logs.record('transfer.finished', metadata);
     } catch (error) { this.store.logs.record('transfer.failed', metadata); throw error; }
+  }
+  private armTransfer(id: string, transfer: Transfer, now: number): void {
+    clearTimeout(transfer.timer);
+    transfer.expires = Math.min(transfer.deadline, now + TRANSFER_IDLE_MS);
+    transfer.timer = setTimeout(() => this.expireTransfer(id, transfer), transfer.expires - now);
+    transfer.timer.unref();
+  }
+  private expireTransfer(id: string, transfer: Transfer): void {
+    if (this.transfers.get(id) !== transfer) return;
+    clearTimeout(transfer.timer); this.transfers.delete(id);
+    this.store.logs.record('transfer.failed', { taskId: transfer.task, attempt: transfer.attempt, direction: 'in', peer: transfer.from, kind: transfer.kind });
+  }
+  private async saveCheckpoint(path: string, bytes: Buffer): Promise<void> {
+    const previous = await readFile(path).catch(error => { if (error.code !== 'ENOENT') throw error; return undefined; });
+    if (previous) {
+      if (!previous.equals(bytes)) throw new Error('Conflicting repeated checkpoint');
+      return;
+    }
+    const temporary = `${path}.pending`;
+    await rm(temporary, { force: true });
+    try { await writeFile(temporary, bytes, { flag: 'wx', mode: 0o600, flush: true }); await rename(temporary, path); }
+    finally { await rm(temporary, { force: true }); }
   }
   private async receiveTransfer(from: string, raw: unknown): Promise<void> {
     const message = TransferMessage.parse(raw);
@@ -736,12 +884,20 @@ export class TaskEngine extends EventEmitter {
       if (this.transfers.size >= 4 || this.transfers.has(message.id) || !['cooking', 'interrupted'].includes(task.state)) throw new Error('Transfer limit exceeded or recipe not cooking');
       if ((message.kind === 'source' && (task.worker !== this.key || task.requester !== from)) ||
         (['result', 'response'].includes(message.kind) && (task.requester !== this.key || task.worker !== from))) throw new Error('Transfer direction is invalid');
+      if (message.kind === 'checkpoint') {
+        const waitingForInput = task.worker === this.key && this.awaitingInput.has(task.id);
+        const waitingForHandoff = task.requester === this.key && task.checkpointRequested && this.inbound.get(task.id)?.attempt === task.attempt;
+        if (task.kind === 'question' || !waitingForInput && !waitingForHandoff) throw new Error('Unexpected checkpoint transfer');
+      }
       this.store.logs.record('transfer.started', { taskId: task.id, attempt: task.attempt, peer: from, direction: 'in', kind: message.kind, bytes: message.size });
-      const timer = setTimeout(() => { this.transfers.delete(message.id); this.store.logs.record('transfer.failed', { taskId: task.id, attempt: message.attempt, direction: 'in', peer: from, kind: message.kind }); }, 30_000); timer.unref();
-      this.transfers.set(message.id, { from, task: task.id, attempt: task.attempt, kind: message.kind, size: message.size, hash: message.sha256, chunks: [], received: 0, index: 0, timer }); return;
+      const now = this.now();
+      const transfer: Transfer = { from, task: task.id, attempt: task.attempt, kind: message.kind, size: message.size, hash: message.sha256, chunks: [], received: 0, index: 0, deadline: now + TRANSFER_MAX_MS, expires: 0 };
+      this.transfers.set(message.id, transfer); this.armTransfer(message.id, transfer, now); return;
     }
     const transfer = this.transfers.get(message.id);
     if (!transfer || transfer.from !== from) throw new Error('Unknown private transfer');
+    const now = this.now();
+    if (now >= transfer.expires) { this.expireTransfer(message.id, transfer); throw new Error('Private transfer expired'); }
     const task = this.validTask(transfer.task, transfer.attempt, from, true);
     if (message.type === 'transfer.chunk') {
       const bytes = Buffer.from(message.data, 'base64');
@@ -749,7 +905,7 @@ export class TaskEngine extends EventEmitter {
       if (message.index !== transfer.index++ || bytes.toString('base64') !== message.data || expected <= 0 || bytes.length !== expected) {
         clearTimeout(transfer.timer); this.transfers.delete(message.id); throw new Error('Invalid private transfer chunk');
       }
-      transfer.received += bytes.length; transfer.chunks.push(bytes); return;
+      transfer.received += bytes.length; transfer.chunks.push(bytes); this.armTransfer(message.id, transfer, now); return;
     }
     clearTimeout(transfer.timer); this.transfers.delete(message.id);
     const bytes = Buffer.concat(transfer.chunks);
@@ -759,14 +915,20 @@ export class TaskEngine extends EventEmitter {
       if (Buffer.byteLength(text) > 2 * 1024 * 1024) throw new Error('Response exceeds limit');
     } else if (task.kind === 'files') await readFilesArtifact(bytes, task.id);
     else { if (!task.baseCommit) throw new Error('Transfer has no code provenance'); await readArtifact(bytes, { taskId: task.id, baseCommit: task.baseCommit }); }
+    this.validTask(task.id, transfer.attempt, from, true);
+    if (this.closing || task.worker === this.key && !this.permits(task)) return;
     const property = transfer.kind === 'source' ? 'sourcePath' : transfer.kind === 'result' ? 'resultPath' : transfer.kind === 'response' ? 'responsePath' : 'checkpointPath';
     if (task[property] && transfer.kind !== 'checkpoint') {
       if (!Buffer.from(await readFile(task[property]!)).equals(bytes)) throw new Error('Conflicting repeated task payload');
       this.store.logs.record('transfer.finished', { taskId: task.id, attempt: task.attempt, peer: from, direction: 'in', kind: transfer.kind, bytes: bytes.length });
       return;
     }
-    const path = join(await this.directory(task), `${transfer.kind}-${message.id}.bin`);
-    await writeFile(path, bytes, { flag: 'wx', mode: 0o600 }); task[property] = path; await this.persist();
+    const path = join(await this.directory({ id: task.id, attempt: transfer.attempt }), transfer.kind === 'checkpoint' ? 'checkpoint.bin' : `${transfer.kind}-${message.id}.bin`);
+    if (transfer.kind === 'checkpoint') await this.saveCheckpoint(path, bytes);
+    else await writeFile(path, bytes, { flag: 'wx', mode: 0o600 });
+    this.validTask(task.id, transfer.attempt, from, true);
+    if (this.closing || task.worker === this.key && !this.permits(task)) return;
+    if (task[property] !== path) { task[property] = path; await this.persist(); }
     this.store.logs.record('transfer.finished', { taskId: task.id, attempt: task.attempt, peer: from, direction: 'in', kind: transfer.kind, bytes: bytes.length });
   }
 
@@ -790,10 +952,13 @@ export class TaskEngine extends EventEmitter {
     for (const run of this.running.values()) run.controller.abort();
   }
   private async stopEngine(): Promise<void> {
+    this.awaitingInput.clear();
     for (const transfer of this.transfers.values()) clearTimeout(transfer.timer); this.transfers.clear();
     await Promise.allSettled([...this.running.values()].map(run => run.completion)); await this.serial;
+    this.outbound.clear();
+    await Promise.allSettled(this.activeOutbound);
     await Promise.allSettled(this.disconnecting.values());
-    for (const task of this.tasks.values()) if (['cooking', 'offered'].includes(task.state)) task.state = 'interrupted';
+    for (const task of this.tasks.values()) if (task.worker === this.key && ['cooking', 'offered'].includes(task.state)) task.state = 'interrupted';
     await this.persist();
   }
 }

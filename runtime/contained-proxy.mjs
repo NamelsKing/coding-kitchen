@@ -16,6 +16,22 @@ function localTools(tools,depth=0) {
     return tool.type==='namespace'&&localTools(tool.tools,depth+1);
   });
 }
+function checkContentReferences(content) {
+  if (content?.file_id != null || ['input_file', 'input_audio'].includes(content?.type)) throw Error('Stored file references are disabled');
+  if (content?.type === 'input_image' && (typeof content.image_url !== 'string' || !content.image_url.startsWith('data:image/'))) throw Error('Stored or remote image references are disabled');
+}
+function checkToolOutput(output) {
+  if (typeof output === 'string') return;
+  if (!Array.isArray(output)) throw Error('Invalid tool output');
+  for (const content of output) {
+    checkContentReferences(content);
+    if (content?.type === 'input_text' && typeof content.text === 'string' &&
+        Object.keys(content).every(key => ['type', 'text'].includes(key))) continue;
+    if (content?.type === 'input_image' && (content.detail == null || typeof content.detail === 'string') &&
+        Object.keys(content).every(key => ['type', 'image_url', 'detail', 'file_id'].includes(key))) continue;
+    throw Error('Unsupported tool output content');
+  }
+}
 export function confinedPayload(value) {
   if(!value||typeof value!=='object'||Array.isArray(value)||value.previous_response_id!=null||value.conversation!=null||value.prompt!=null||value.background===true)throw Error('Cross-session context is disabled');
   if(value.tools!==undefined&&!localTools(value.tools))throw Error('Hosted tools are disabled');
@@ -24,10 +40,9 @@ export function confinedPayload(value) {
     if(!item||typeof item!=='object')throw Error('Invalid input item');
     if(item.type==='item_reference')throw Error('Cross-session references are disabled');
     if(['additional_tools','tool_search_output'].includes(item.type)&&!localTools(item.tools))throw Error('Hosted tools are disabled');
-    if(Array.isArray(item.content))for(const content of item.content){
-      if(content?.file_id!=null||['input_file','input_audio'].includes(content?.type))throw Error('Stored file references are disabled');
-      if(content?.type==='input_image'&&(typeof content.image_url!=='string'||!content.image_url.startsWith('data:image/')))throw Error('Stored or remote image references are disabled');
-    }
+    if (Array.isArray(item.content)) item.content.forEach(checkContentReferences);
+    if (['function_call_output', 'custom_tool_call_output'].includes(item.type)) checkToolOutput(item.output);
+    else if (item.output !== null && typeof item.output === 'object') throw Error('Unsupported structured output');
   }
   return {...value,store:false};
 }

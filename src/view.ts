@@ -1,13 +1,34 @@
 import { basename } from 'node:path';
 import { terminalText, remainingPercent } from './harness.js';
 import type { KitchenSession } from './session.js';
+import type { Task } from './tasks.js';
+
+let details: { task: Task; value: { textKey: unknown[]; text: string; resultKey: unknown[]; result: string } } | undefined;
+function detail(task: Task, part: 'text' | 'result'): string {
+  const previous = details?.task === task ? details.value : undefined;
+  const textKey = [task.history, task.stage, task.text];
+  const resultKey = [task.recipeWorktree?.directory, task.recipeWorktree?.head, task.application?.state, task.application?.error, task.resultInfo, task.kind];
+  const same = (a: unknown[] | undefined, b: unknown[]) => !!a && a.length === b.length && a.every((value, i) => value === b[i]);
+  if (part === 'text' && same(previous?.textKey, textKey)) return previous!.text;
+  if (part === 'result' && same(previous?.resultKey, resultKey)) return previous!.result;
+  const record = previous ?? { textKey: [], text: '', resultKey: [], result: '' };
+  if (part === 'text') {
+    record.textKey = textKey;
+    record.text = terminalText((task.history?.map(item => `Stage ${item.stage} · ${item.state}\n${item.text}`).join('\n\n') ?? '') + (task.stage ? `\n\nStage ${task.stage}\n` : '') + task.text);
+  } else {
+    record.resultKey = resultKey;
+    record.result = terminalText((task.recipeWorktree ? `Worktree: ${task.recipeWorktree.directory}\nHEAD: ${task.recipeWorktree.head}\nApplication: ${task.application?.state ?? 'waiting'} ${task.application?.error ?? ''}\n\n` : '') + (task.resultInfo ?? (task.kind === 'question' ? 'Agent response only; no file artifact.' : 'No result artifact received yet.')));
+  }
+  details = { task, value: record };
+  return part === 'text' ? record.text : record.result;
+}
 
 export type Screen = 'dashboard' | 'settings' | 'invite' | 'help';
 export type Panel = 'outgoing' | 'incoming' | 'cooks';
 export interface RecipeView {
   id: string; title: string; state: string; day: string; direction: 'outgoing' | 'incoming';
   counterparty: string; text: string; note: string; kind: string; local: boolean;
-  resultInfo?: string; delivery?: string; stage?: number; closed?: boolean;
+  resultInfo?: string | undefined; delivery?: string; stage?: number; closed?: boolean;
 }
 export interface CookView { key: string; name: string; status: string; allowance: string; pending?: boolean }
 export interface DashboardView {
@@ -22,14 +43,17 @@ export const taskRows = (view: DashboardView, panel: Panel): RecipeView[] => vie
 export function sessionView(session: KitchenSession, notice = '', repository: string | null = null, selected: string | null = null, titleShared = false, taskMode = 'question'): DashboardView {
   const engine = session.engine, own = session.store.identity.key, allowance = remainingPercent(engine.allowance), budget = engine.worktime?.snapshot();
   const name = (key?: string): string => !key ? 'unassigned' : key === own ? 'you' : session.membership.state.members.find(m => m.key === key)?.name ?? key.slice(0, 8);
-  const recipes: RecipeView[] = [...engine.tasks.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map(task => ({
+  const recipes: RecipeView[] = [...engine.tasks.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map(task => {
+    let textOverride: string | undefined, resultOverride: string | undefined, resultOverridden = false;
+    return {
     id: task.id, title: terminalText(task.title), state: task.closed ? 'closed' : task.stage && task.state === 'done' ? task.application?.state === 'conflict' ? 'conflict' : 'awaiting follow-up' : task.state, ...(task.stage ? { stage: task.stage, closed: task.closed ?? false } : {}), day: task.createdAt.slice(0, 10),
     direction: task.requester === own ? 'outgoing' : 'incoming', counterparty: name(task.requester === own ? task.worker : task.requester),
-    text: terminalText((task.history?.map(item => `Stage ${item.stage} · ${item.state}\n${item.text}`).join('\n\n') ?? '') + (task.stage ? `\n\nStage ${task.stage}\n` : '') + task.text), note: terminalText(task.note), kind: task.kind, local: true,
-    resultInfo: terminalText((task.recipeWorktree ? `Worktree: ${task.recipeWorktree.directory}\nHEAD: ${task.recipeWorktree.head}\nApplication: ${task.application?.state ?? 'waiting'} ${task.application?.error ?? ''}\n\n` : '') + (task.resultInfo ?? (task.kind === 'question' ? 'Agent response only; no file artifact.' : 'No result artifact received yet.'))),
+    get text() { return textOverride ?? detail(task, 'text'); }, set text(value: string) { textOverride = value; },
+    get note() { return terminalText(task.note); }, kind: task.kind, local: true,
+    get resultInfo() { return resultOverridden ? resultOverride : detail(task, 'result'); }, set resultInfo(value: string | undefined) { resultOverride = value; resultOverridden = true; },
     delivery: task.delivery ? task.delivery.discarded ? 'Superseded; retained locally' : task.delivery.acknowledged ? 'Received by requester' : 'Saved; awaiting requester receipt'
       : task.state === 'done' ? 'Received' : task.peerOffline ? task.requester === own ? 'Cook unavailable' : 'Requester offline; work continues' : 'In progress',
-  }));
+  }; });
   for (const status of engine.statuses.values()) if (status.requester !== own && status.state === 'queued' && (!status.worker || status.worker === own) && !engine.tasks.has(status.taskId)) recipes.push({
     id: status.taskId, title: terminalText(status.title ?? 'Private recipe'), state: 'available', day: status.createdAt.slice(0, 10), direction: 'incoming',
     counterparty: name(status.requester), text: '', note: 'Claim this task to receive a private offer.', kind: 'task', local: false,

@@ -30,7 +30,7 @@ export async function createRecipeWorktree(parent: string, repository: string, s
     await cleanTaskGit(metadata, ['init', '--bare', '--quiet', `--object-format=${base.length === 64 ? 'sha256' : 'sha1'}`]);
     await mkdir(join(metadata, 'info'), { recursive: true, mode: 0o700 });
     await writeFile(join(metadata, 'info', 'attributes'), '* -filter -text -eol -ident -working-tree-encoding\n', { mode: 0o600 });
-    await cleanTaskGit(metadata, ['-c', 'protocol.file.allow=always', 'fetch', '--quiet', '--no-tags', '--no-recurse-submodules', '--no-auto-maintenance', '--', await realpath(repository), base]);
+    await cleanTaskGit(metadata, ['-c', 'protocol.file.allow=always', 'fetch', '--quiet', '--depth=1', '--no-tags', '--no-recurse-submodules', '--no-auto-maintenance', '--', await realpath(repository), base]);
     await cleanTaskGit(metadata, ['update-ref', 'refs/heads/recipe', base]);
     await cleanTaskGit(metadata, ['worktree', 'add', '--quiet', '--no-checkout', directory, 'recipe']);
     const tree = { directory: await realpath(directory), metadata: await realpath(metadata), base, head: base };

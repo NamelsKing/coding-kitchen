@@ -155,6 +155,13 @@ export async function writeVerifiedChanges(root: string, artifact: VerifiedArtif
 
 export async function applyArtifact(repository: string, artifact: VerifiedArtifact, backupRoot: string): Promise<string> {
   await cleanBase(repository, artifact.manifest.baseCommit);
+  const tracked = new Set((await cleanTaskGit(repository, ['ls-tree', '-rz', '--name-only', '--full-tree', artifact.manifest.baseCommit])).toString('utf8').split('\0').filter(Boolean));
+  for (const item of artifact.manifest.files) {
+    await assertSafeParents(repository, item.path);
+    if (tracked.has(item.path)) continue;
+    try { await lstat(join(repository, item.path)); throw new Error(`Apply would overwrite an untracked or ignored file: ${item.path}`); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  }
   const backup = join(backupRoot, `apply-${randomUUID()}`); await privateDirectory(backup);
   const paths = [...artifact.manifest.deleted, ...artifact.manifest.files.map(item => item.path)];
   const originals = new Map<string, { bytes: Buffer; mode: number } | null>();

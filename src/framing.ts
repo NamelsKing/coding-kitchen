@@ -15,22 +15,35 @@ export function encodeFrame(value: unknown): Buffer {
 }
 
 export class FrameDecoder {
-  private buffer = Buffer.alloc(0);
+  private header = Buffer.alloc(4);
+  private headerBytes = 0;
+  private payload: Buffer | null = null;
+  private payloadBytes = 0;
   push(chunk: Buffer): unknown[] {
     if (chunk.length > 2 * MAX_FRAME_BYTES) throw new Error('Peer chunk exceeds receive limit');
-    this.buffer = Buffer.concat([this.buffer, chunk]);
     const messages: unknown[] = [];
-    while (this.buffer.length >= 4) {
-      const length = this.buffer.readUInt32BE(0);
-      if (length === 0 || length > MAX_FRAME_BYTES) throw new Error('Invalid peer frame length');
-      if (this.buffer.length < length + 4) break;
-      const payload = this.buffer.subarray(4, length + 4).toString('utf8');
-      this.buffer = this.buffer.subarray(length + 4);
-      const value: unknown = JSON.parse(payload);
+    let offset = 0;
+    while (offset < chunk.length) {
+      if (!this.payload) {
+        const copied = chunk.copy(this.header, this.headerBytes, offset);
+        offset += copied;
+        this.headerBytes += copied;
+        if (this.headerBytes < this.header.length) break;
+        const length = this.header.readUInt32BE(0);
+        if (length === 0 || length > MAX_FRAME_BYTES) throw new Error('Invalid peer frame length');
+        this.payload = Buffer.allocUnsafe(length);
+        this.payloadBytes = 0;
+        this.headerBytes = 0;
+      }
+      const copied = chunk.copy(this.payload, this.payloadBytes, offset);
+      offset += copied;
+      this.payloadBytes += copied;
+      if (this.payloadBytes < this.payload.length) break;
+      const value: unknown = JSON.parse(this.payload.toString('utf8'));
+      this.payload = null;
       if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Peer message must be an object');
       messages.push(value);
     }
-    if (this.buffer.length > MAX_FRAME_BYTES + 4) throw new Error('Receive buffer limit exceeded');
     return messages;
   }
 }

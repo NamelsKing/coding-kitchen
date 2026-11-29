@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { digest, sign, verify, type Identity, type PeerKey } from './identity.js';
 
@@ -107,6 +107,9 @@ function nextRoster(roster: Roster, certificate: Certificate): Roster {
 export class Membership {
   private roster: Roster;
   private certificates: Certificate[] = [];
+  private certificateText: string[] = [];
+  private rosterDigests: string[] = [];
+  private encoded?: Readonly<{ json: string; hash: string }>;
   private ballots: Record<string, string>;
   frozen = false;
   constructor(readonly invite: Invite, history: unknown = [], ballots: Record<string, string> = {}, frozen = false) {
@@ -115,6 +118,13 @@ export class Membership {
   }
   get state(): Roster { return structuredClone(this.roster); }
   get history(): Certificate[] { return structuredClone(this.certificates); }
+  get encodedHistory(): Readonly<{ json: string; hash: string }> {
+    if (!this.encoded) {
+      const json = JSON.stringify(this.certificates);
+      this.encoded = Object.freeze({ json, hash: createHash('sha256').update(json).digest('hex') });
+    }
+    return this.encoded;
+  }
   get savedBallots(): Record<string, string> { return { ...this.ballots }; }
   has(key: PeerKey): boolean { return this.roster.members.some(member => member.key === key); }
   checkProposal(candidate: unknown): Proposal {
@@ -155,18 +165,21 @@ export class Membership {
     if (this.frozen) throw new Error('Membership is frozen after conflicting certified history');
     const history = HistorySchema.parse(candidate);
     if (Buffer.byteLength(JSON.stringify(history)) > MAX_HISTORY_BYTES) throw new Error('Membership history exceeds supported limit');
-    let next = initialRoster(this.invite);
-    let local = initialRoster(this.invite);
-    for (let i = 0; i < history.length; i++) {
+    const text = history.map(certificate => JSON.stringify(certificate));
+    let shared = 0;
+    while (shared < Math.min(history.length, this.certificates.length) && text[shared] === this.certificateText[shared]) shared++;
+    if (shared === history.length) return false;
+    const append = shared === this.certificates.length;
+    let next = append ? this.roster : initialRoster(this.invite);
+    const states = append ? [...this.rosterDigests] : [];
+    for (let i = append ? shared : 0; i < history.length; i++) {
       next = nextRoster(next, history[i]!);
-      if (i < this.certificates.length) {
-        local = nextRoster(local, this.certificates[i]!);
-        if (digest(next) !== digest(local)) { this.frozen = true; throw new Error('Conflicting certified membership history'); }
-      }
+      const state = digest(next); states.push(state);
+      if (i < this.certificates.length && state !== this.rosterDigests[i]) { this.frozen = true; throw new Error('Conflicting certified membership history'); }
     }
     if (history.length < this.certificates.length) return false;
     if (history.length === this.certificates.length) return false;
-    this.roster = next; this.certificates = structuredClone(history);
+    this.roster = next; this.certificates = history; this.certificateText = text; this.rosterDigests = states; delete this.encoded;
     return true;
   }
   commit(candidate: Certificate): void {
@@ -177,5 +190,6 @@ export class Membership {
     if (Buffer.byteLength(JSON.stringify(history)) > MAX_HISTORY_BYTES) throw new Error('Membership history exceeds supported limit');
     const next = nextRoster(this.roster, certificate);
     this.roster = next; this.certificates = history;
+    this.certificateText.push(JSON.stringify(certificate)); this.rosterDigests.push(digest(next)); delete this.encoded;
   }
 }

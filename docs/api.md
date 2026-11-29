@@ -55,6 +55,10 @@ Only the creator may approve setup changes; locked changes require majority
 certificates. `session.joining` and `session.proposals` expose pending operations.
 The invite is a team secret; never log it to a public service.
 
+`membership.encodedHistory` returns an immutable `{ json, hash }` snapshot cached
+for the current verified history. Unchanged histories and exact verified prefixes
+reuse their validation; cold starts and changed certificates still verify signatures.
+
 ## Execution boundary
 
 Production ACP execution fails closed without a trusted local `SandboxLauncher`.

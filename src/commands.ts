@@ -123,7 +123,7 @@ export function commandHandler(session: KitchenSession, gate: PermissionGate, qu
     } else if (command === '/suggest') {
       const key = args[0], name = args.slice(1).join(' ');
       if (!key || !/^[a-f0-9]{64}$/.test(key) || !name) throw new Error('Use /suggest FULL_KEY NAME');
-      await session.network.broadcast({ type: 'governance.suggest', key, name }); session.joining.set(key, name); session.emit('change');
+      await session.network.broadcast({ type: 'governance.suggest', key, name }); session.rememberCandidate(key, name);
     } else if (command === '/remove') await session.propose({ type: 'remove', key: cook(args[0]) });
     else if (command === '/lock') await session.propose({ type: 'lock' });
     else if (command === '/vote') {

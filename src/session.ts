@@ -13,9 +13,11 @@ import { TaskEngine, type EngineOptions } from './engine.js';
 import { ProjectPolicySchema, denyAllProjects, type ProjectPolicy } from './project-policy.js';
 
 const Pending = z.object({ proposal: ProposalSchema, votes: z.array(VoteSchema).max(128) });
+const MAX_PENDING_CANDIDATES = 128;
 export class KitchenSession extends EventEmitter {
   readonly membership: Membership; readonly network: KitchenNetwork; readonly engine: TaskEngine;
   readonly joining = new Map<PeerKey, string>();
+  private directCandidates = new Set<PeerKey>();
   readonly proposals = new Map<string, { proposal: Proposal; votes: Vote[] }>();
   private serial = Promise.resolve();
   private persistence = Promise.resolve();
@@ -29,11 +31,18 @@ export class KitchenSession extends EventEmitter {
     this.membership = new Membership(settings.invite, settings.history, settings.ballots, settings.frozen);
     this.network = new KitchenNetwork(store.identity, this.membership, options.network, () => this.persist());
     this.engine = new TaskEngine(this.network, store, harness, { recipeStages: true, auto: settings.auto, discloseAllowance: settings.discloseAllowance, dailyHours: settings.dailyHours ?? null, autoReassign: settings.autoReassign ?? false, projectPolicy: settings.projectPolicy ?? denyAllProjects(), ...(settings.cookTimeZone ? { timeZone: settings.cookTimeZone } : {}), ...options.engine });
-    this.network.on('join-request', ({ key, name }: { key: string; name: string }) => { store.logs.record('peer.join', { peer: key }); if (this.joining.size < 128) this.joining.set(key, name); this.emit('change'); });
+    this.network.on('join-request', ({ key, name }: { key: string; name: string }) => {
+      store.logs.record('peer.join', { peer: key });
+      this.rememberCandidate(key, name, true);
+    });
     this.network.on('warning', error => { store.logs.record('network.warning'); this.emit('notice', error.message); });
     this.network.on('audit', data => store.logs.record('network.rejected', data));
     this.network.on('connected', ({ key, approved }: { key: string; approved: boolean }) => store.logs.record('peer.connected', { peer: key, approved }));
-    this.network.on('disconnected', key => store.logs.record('peer.disconnected', { peer: key }));
+    this.network.on('disconnected', key => {
+      store.logs.record('peer.disconnected', { peer: key });
+      this.directCandidates.delete(key);
+      if (this.joining.delete(key)) this.emit('change');
+    });
     this.engine.on('notice', text => this.emit('notice', text)); this.engine.on('change', () => this.emit('change'));
     this.network.on('control', ({ from, message }: { from: string; message: PublicControl }) => {
       if (this.closing) return Promise.resolve();
@@ -49,6 +58,18 @@ export class KitchenSession extends EventEmitter {
   }
   private savedSettings = '';
   private savedMembership = '';
+  rememberCandidate(key: PeerKey, name: string, direct = false): void {
+    if (this.membership.has(key) || (!direct && this.directCandidates.has(key))) return;
+    if (!this.joining.has(key) && this.joining.size >= MAX_PENDING_CANDIDATES) {
+      // A suggestion may concern an offline cook. Keep directly connected applicants first.
+      const suggestion = [...this.joining.keys()].find(candidate => !this.directCandidates.has(candidate));
+      if (!suggestion) { this.emit('notice', 'The admission queue is full.'); return; }
+      this.joining.delete(suggestion);
+    }
+    this.joining.set(key, name);
+    if (direct) this.directCandidates.add(key);
+    this.emit('change');
+  }
   persist(ballots = this.membership.savedBallots): Promise<void> {
     const next = this.persistence.then(() => this.persistNow(ballots)); this.persistence = next.catch(() => {}); return next;
   }
@@ -67,7 +88,10 @@ export class KitchenSession extends EventEmitter {
   }
   private prune(): void {
     for (const [id, pending] of this.proposals) if (pending.proposal.body.epoch <= this.membership.state.epoch) this.proposals.delete(id);
-    for (const key of this.joining.keys()) if (this.membership.has(key)) this.joining.delete(key);
+    for (const key of this.joining.keys()) if (this.membership.has(key)) {
+      this.joining.delete(key);
+      this.directCandidates.delete(key);
+    }
   }
   private saveProposals(): Promise<void> { return this.store.save('proposals.json', [...this.proposals.values()]); }
   start(): Promise<void> {
@@ -102,7 +126,7 @@ export class KitchenSession extends EventEmitter {
   }
   private async governance(from: string, message: PublicControl): Promise<void> {
     if (this.closing) return;
-    if (message.type === 'governance.suggest' && this.joining.size < 128) { this.joining.set(message.key, message.name); this.emit('change'); }
+    if (message.type === 'governance.suggest') this.rememberCandidate(message.key, message.name);
     if (message.type === 'governance.proposal') {
       const proposal = this.membership.checkProposal(message.proposal);
       if (proposal.body.proposer !== from || this.proposals.size >= 32) throw new Error('Invalid or excessive proposal');

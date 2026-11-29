@@ -4,7 +4,7 @@ import Hyperswarm, { type NoiseSocket } from 'hyperswarm';
 import { z } from 'zod';
 import { FrameChannel, PEER_CHUNK_BYTES } from './framing.js';
 import { keyBytes, type Identity, type PeerKey } from './identity.js';
-import { HistorySchema, kitchenTopic, Membership, ProposalSchema, VoteSchema } from './membership.js';
+import { kitchenTopic, Membership, ProposalSchema, VoteSchema } from './membership.js';
 
 const Key = z.string().regex(/^[a-f0-9]{64}$/);
 const TaskState = z.enum(['queued', 'offered', 'cooking', 'done', 'declined', 'cancelled', 'interrupted', 'failed']);
@@ -155,7 +155,8 @@ export class KitchenNetwork extends EventEmitter {
       if (!transfer || transfer.received !== transfer.size) throw new Error('Incomplete membership history');
       const bytes = Buffer.concat(transfer.chunks);
       if (createHash('sha256').update(bytes).digest('hex') !== transfer.hash) throw new Error('Membership history checksum mismatch');
-      const history = HistorySchema.parse(JSON.parse(bytes.toString('utf8')));
+      if (!this.membership.frozen && transfer.hash === this.membership.encodedHistory.hash) return;
+      const history: unknown = JSON.parse(bytes.toString('utf8'));
       let changed: boolean;
       try { changed = this.membership.importHistory(history); }
       catch (error) { if (this.membership.frozen) await this.persistMembership(); throw error; }
@@ -216,9 +217,9 @@ export class KitchenNetwork extends EventEmitter {
     const sending = (async () => {
       do {
         peer.historyDirty = false;
-        const bytes = Buffer.from(JSON.stringify(this.membership.history));
+        const history = this.membership.encodedHistory, bytes = Buffer.from(history.json);
         if (bytes.length > MAX_HISTORY_BYTES) throw new Error('Kitchen membership history exceeds supported limit');
-        await peer.channel.send({ type: 'membership.start', size: bytes.length, hash: createHash('sha256').update(bytes).digest('hex') });
+        await peer.channel.send({ type: 'membership.start', size: bytes.length, hash: history.hash });
         let index = 0;
         for (let offset = 0; offset < bytes.length; offset += PEER_CHUNK_BYTES) {
           await peer.channel.send({ type: 'membership.chunk', index: index++, data: bytes.subarray(offset, offset + PEER_CHUNK_BYTES).toString('base64') });

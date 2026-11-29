@@ -42,8 +42,11 @@ export function recipeOutput(task: RecipeView | undefined, harness: string, tab:
   if (task.state === 'failed' && task.note) return `Task failed: ${task.note}${task.text ? `\n\n${task.text}` : ''}`;
   return task.text || task.note || (task.state === 'offered' && task.direction === 'incoming' ? 'Press a to accept or d to decline. The prompt and source arrive after acceptance.' : task.state === 'cooking' ? `Task accepted. Waiting for ${harness} output…` : 'Waiting for the accepting cook.');
 }
+let wrapped: { text: string; columns: number; lines: string[] } | undefined;
 export function outputWindow(text: string, columns: number, count: number, scroll = 0) {
-  const lines = wrapAnsi(text, Math.max(1, columns), { hard: true, trim: false }).split('\n');
+  columns = Math.max(1, columns);
+  if (!wrapped || wrapped.text !== text || wrapped.columns !== columns) wrapped = { text, columns, lines: wrapAnsi(text, columns, { hard: true, trim: false }).split('\n') };
+  const lines = wrapped.lines;
   const capacity = Math.max(1, count), maximum = Math.max(0, lines.length - capacity);
   const offset = Math.max(0, Math.min(scroll, maximum)), start = Math.max(0, lines.length - capacity - offset);
   return { text: lines.slice(start, start + capacity).join('\n'), maximum,
