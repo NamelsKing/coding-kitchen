@@ -25,7 +25,8 @@ export const LEGACY_CREDENTIAL_LIMIT = 'Live execution disabled: the legacy Dock
 export async function runtimeFingerprint(): Promise<string> {
   const hash = createHash('sha256');
   for (const name of ['Dockerfile', '.dockerignore', 'package.json', 'package-lock.json', 'controller.mjs', 'proxy.mjs', 'scope.txt', 'claude-restricted', 'codex-contained.mjs', 'native-probe.mjs']) hash.update(await readFile(new URL(name, new URL('../runtime/', import.meta.url))));
-  for (const name of ['container-runtime', 'credential-runtime', 'sbx-job', 'runtime-watchdog', 'project-sources', 'workspace', 'engine', 'project-policy', 'store', 'runtime-check', 'runtime-files', 'harness', 'task-context', 'session']) hash.update(await readFile(new URL(`./${name}.js`, import.meta.url)).catch(() => readFile(new URL(`./${name}.ts`, import.meta.url))));
+  for (const name of ['container-runtime', 'credential-runtime', 'sbx-job', 'sbx-boundary', 'runtime-watchdog', 'project-sources', 'workspace', 'engine', 'project-policy', 'store', 'runtime-check', 'runtime-files', 'harness', 'task-context', 'session']) hash.update(await readFile(new URL(`./${name}.js`, import.meta.url)).catch(() => readFile(new URL(`./${name}.ts`, import.meta.url))));
+  hash.update(await readFile(new URL('../package.json',import.meta.url)));
   return hash.digest('hex');
 }
 const label = 'io.coding-kitchen.runtime=1';

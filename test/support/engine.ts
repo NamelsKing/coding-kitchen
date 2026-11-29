@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { TaskEngine, type EngineOptions, type TaskNetwork } from '../../src/engine.js';
@@ -31,7 +31,8 @@ export class BusNetwork extends EventEmitter implements TaskNetwork {
   }
 }
 export async function setup(run: (task: HarnessTask) => ReturnType<Harness['run']>, auto = false, options: (index: number) => EngineOptions = () => ({})) {
-  const root = await mkdtemp(join(tmpdir(), 'kitchen-engine-'));
+  const parent=join(tmpdir(),'codex-scratch','coding-kitchen');await mkdir(parent,{recursive:true});
+  const root = await realpath(await mkdtemp(join(parent, 'kitchen-engine-')));
   const stores = [0, 1, 2].map(i => new KitchenStore(join(root, String(i)))); await Promise.all(stores.map(store => store.open()));
   const founder = stores[0]!.identity, invite = createInvite(founder, 'Test', 'A'), m = new Membership(invite);
   for (const [i, store] of stores.entries()) if (i) {

@@ -23,6 +23,22 @@ export function runtimeWatchdogArguments(lease:string):string[] {
   const source=import.meta.url.endsWith('.ts');
   return [...(source?['--import','tsx']:[]),fileURLToPath(new URL(source?'./runtime-watchdog.ts':'./runtime-watchdog.js',import.meta.url)),lease];
 }
+export async function armRuntimeWatchdog(runtime:CredentialRuntime,name:string,timeoutMs:number):Promise<string> {
+  workerName(name);if(!Number.isFinite(timeoutMs)||timeoutMs<1||timeoutMs>3_600_000)throw new Error('Invalid watchdog lifetime');
+  const folder=join(runtime.store.root,'runtime-leases');await privateDirectory(folder);
+  const lease=join(folder,`${name}.json`);
+  await atomicJson(lease,{version:1,name,binary:runtime.binary,environment:runtime.env,owner:process.pid,deadline:Date.now()+timeoutMs+45_000});
+  const child=spawn(process.execPath,runtimeWatchdogArguments(lease),{env:runtime.env,detached:true,stdio:['ignore','ignore','ignore','ipc']});
+  await new Promise<void>((resolve,reject)=>{
+    const timer=setTimeout(()=>{child.kill();reject(new Error('Runtime watchdog did not arm'));},5000);
+    child.once('error',()=>{clearTimeout(timer);reject(new Error('Independent runtime watchdog could not start'));});
+    child.once('exit',()=>{clearTimeout(timer);reject(new Error('Runtime watchdog exited before arming'));});
+    child.once('message',message=>{
+      clearTimeout(timer);if(!message||typeof message!=='object'||!('ready'in message)||message.ready!==true){child.kill();reject(new Error('Invalid watchdog acknowledgement'));return;}
+      if(child.connected)child.disconnect();resolve();
+    });
+  });child.unref();return lease;
+}
 export class SbxJob {
   readonly name=workerName(`ck-${randomUUID()}`);
   private created=false;private lease:string|undefined;
@@ -31,19 +47,7 @@ export class SbxJob {
     return this.runtime.run(['exec','-i','--user',user,'--workdir','/workspace','--env','KITCHEN_PROVIDER=none',this.name,...args],input,timeout);
   }
   private async watchdog(timeoutMs:number):Promise<void> {
-    const folder=join(this.runtime.store.root,'runtime-leases');await privateDirectory(folder);
-    this.lease=join(folder,`${this.name}.json`);
-    await atomicJson(this.lease,{version:1,name:this.name,binary:this.runtime.binary,environment:this.runtime.env,owner:process.pid,deadline:Date.now()+timeoutMs+45_000});
-    const child=spawn(process.execPath,runtimeWatchdogArguments(this.lease),{env:this.runtime.env,detached:true,stdio:['ignore','ignore','ignore','ipc']});
-    await new Promise<void>((resolve,reject)=>{
-      const timer=setTimeout(()=>{child.kill();reject(new Error('Runtime watchdog did not arm'));},5000);
-      child.once('error',()=>{clearTimeout(timer);reject(new Error('Independent runtime watchdog could not start'));});
-      child.once('exit',()=>{clearTimeout(timer);reject(new Error('Runtime watchdog exited before arming'));});
-      child.once('message',message=>{
-        clearTimeout(timer);if(!message||typeof message!=='object'||!('ready'in message)||message.ready!==true){child.kill();reject(new Error('Invalid watchdog acknowledgement'));return;}
-        if(child.connected)child.disconnect();resolve();
-      });
-    });child.unref();
+    this.lease=await armRuntimeWatchdog(this.runtime,this.name,timeoutMs);
   }
   async destroy():Promise<void> {
     // Force removal also closes background agent execs and nested task containers.

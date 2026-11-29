@@ -15,6 +15,7 @@ import { commandHandler } from './commands.js';
 import { terminalText } from './harness.js';
 import { CLOUD_LIMIT } from './container-runtime.js';
 import { CredentialRuntime, credentialRuntimeAttested, CREDENTIAL_RUNTIME_LIMIT } from './credential-runtime.js';
+import { verifyNativeBoundary } from './sbx-boundary.js';
 
 const HELP = `Coding Kitchen — private P2P tasks for your team's own coding CLIs
 
@@ -26,6 +27,7 @@ const HELP = `Coding Kitchen — private P2P tasks for your team's own coding CL
   coding-kitchen runtime setup          Configure an independent sbx profile (--sbx PATH)
   coding-kitchen runtime login docker|codex   Native host-side OAuth; no token import
   coding-kitchen runtime status         Report runtime and cloud adapter capability
+  coding-kitchen runtime verify         Test native isolation with a synthetic credential; no model
   coding-kitchen runtime mode MODE      cloud-preferred (default), cloud-only, container
   coding-kitchen project add ID PATH    Pin a project once (--branch REF, --remote NAME)
   coding-kitchen project add ID PATH --local   Committed local source; no network fetch
@@ -85,6 +87,11 @@ async function main(): Promise<void> {
         catch { console.log(CREDENTIAL_RUNTIME_LIMIT); }
         console.log(CLOUD_LIMIT); return;
       }
+      if(target==='verify') {
+        const runtime=await CredentialRuntime.open(store,flags.sbx);
+        console.log(JSON.stringify(await verifyNativeBoundary(runtime),null,2));
+        console.log('Synthetic boundary verified. OAuth and authenticated provider execution are still unverified; live jobs remain blocked.');return;
+      }
       if (target === 'login') {
         const profile=parsed.positionals[2];if(!['docker','codex','claude'].includes(profile??''))throw new Error('Choose docker, codex or claude');
         await (await CredentialRuntime.open(store,flags.sbx)).login(profile as 'docker'|'codex'|'claude');
@@ -95,7 +102,7 @@ async function main(): Promise<void> {
         if (!saved || !['cloud-preferred', 'cloud-only', 'container'].includes(mode ?? '')) throw new Error('Create/join a kitchen and select cloud-preferred, cloud-only or container');
         saved.execution = mode as Settings['execution']; await store.saveSettings(saved); console.log(`Execution mode: ${mode}. ${mode === 'cloud-only' ? CLOUD_LIMIT : 'Only a verified, separately authenticated container can execute locally.'}`); return;
       }
-      throw new Error('Use coding-kitchen runtime setup|status|login docker|codex|claude|mode MODE');
+      throw new Error('Use coding-kitchen runtime setup|verify|status|login docker|codex|claude|mode MODE');
     }
     if (!saved && command === 'start') {
       if (!process.stdin.isTTY) { console.log(HELP); return; }

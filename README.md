@@ -56,6 +56,7 @@ coding-kitchen create "Small Team" --name Alex --harness codex
 coding-kitchen runtime setup
 coding-kitchen runtime login docker
 coding-kitchen runtime setup
+coding-kitchen runtime verify
 coding-kitchen runtime status
 coding-kitchen start
 ```
@@ -78,6 +79,9 @@ or import your existing CLI authentication. On macOS, the trusted host proxy use
 the existing system Keychain; Kitchen never resets it. Runtime/Docker settings
 remain separate, and no host home or credential store is mounted into a task.
 Setup alone does not enable execution. See [runtime setup and limits](docs/harnesses.md).
+`runtime verify` builds/imports the trusted image using a local Docker-compatible
+engine and tests a mountless worker with a temporary synthetic credential. It
+does not call a model or establish OAuth/provider readiness.
 
 ## Register a project once
 
