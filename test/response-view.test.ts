@@ -11,11 +11,11 @@ test('growing response reflows only bounded pages, including a newline-free resp
   });
   for (let n = 0; n < 32_768; n++) { doc.append('a'); doc.window(80, 3); }
   assert.equal(doc.text(), 'a'.repeat(32_768));
-  assert.ok(maximum <= 1024, `unbounded wrap: ${maximum}`);
-  assert.ok(work < 32_768 * 1025, `repeated full-response work: ${work}`);
+  assert.ok(maximum <= 1104, `unbounded wrap: ${maximum}`);
+  assert.ok(work < 32_768 * 1105, `repeated full-response work: ${work}`);
   const before = work; for (let n = 0; n < 20; n++) doc.window(80, 3, n);
   assert.equal(work, before, 'scrolling does not reflow unchanged text');
-  doc.window(40, 3); assert.ok(work - before <= 32_768, 'resize reflows once');
+  doc.window(40, 3); assert.ok(work - before <= 32_768 + 80 * 32, 'resize reflows once');
 });
 
 test('response pages preserve every character, Unicode, line breaks and both scroll ends', () => {
@@ -39,4 +39,17 @@ test('selected response follows sanitized engine appends and rebuilds after repl
   task.stage = 2; assert.notEqual(taskResponse(task), replacement);
   const other = { text: 'other' } as Task; taskResponse(other);
   appendTaskText(task, ' done'); assert.equal(taskResponse(task).text(), '\n\nStage 2\nreplacement done');
+});
+
+test('synthetic pages retain the unfinished display line and graphemes across boundaries', () => {
+  const doc = new ResponseDocument('a'.repeat(1040));
+  assert.equal(doc.window(80, 50).maximum, 0);
+  const lines = doc.window(80, 50).text.split('\n');
+  assert.equal(lines.length, 13); assert.ok(lines.every(line => line.length === 80));
+  const unicode = new ResponseDocument('a'.repeat(1023) + '👩‍💻' + 'e\u0301'.repeat(20));
+  assert.ok(unicode.window(80, 100).text.includes('👩‍💻'));
+  assert.ok(!unicode.window(80, 100).text.includes('👩\n'));
+  const hostile = new ResponseDocument('a' + '\u0301'.repeat(32768));
+  assert.ok(hostile.window(80, 3).text.length < 4096);
+  assert.equal(hostile.text().length, 32769);
 });

@@ -1,9 +1,21 @@
-import wrapAnsi from 'wrap-ansi';
+import stringWidth from 'string-width';
 import { terminalText } from './harness.js';
 import type { Task } from './tasks.js';
 
 export interface OutputWindow { text: string; maximum: number; range: string }
 const PAGE = 1024;
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+function wrapPlain(text: string, columns: number): string[] {
+  const lines: string[] = [], row: string[] = []; let width = 0;
+  for (const { segment } of graphemes.segment(text)) {
+    if (segment === '\n') { lines.push(row.join('')); row.length = 0; width = 0; continue; }
+    // Pathological combining clusters must not make the retained display line unbounded.
+    const visible = segment.length > PAGE ? '\ufffd' : segment, size = stringWidth(visible);
+    if (width && width + size > columns) { lines.push(row.join('')); row.length = 0; width = 0; }
+    row.push(visible); width += size;
+  }
+  lines.push(row.join('')); return lines;
+}
 /** Only the selected response is retained. Sealed pages never reflow on append. */
 export class ResponseDocument {
   private pages: string[] = [];
@@ -13,8 +25,9 @@ export class ResponseDocument {
   private renderedPages = 0;
   private tailLines: string[] = [];
   private tailRevision = -1;
+  private carry = '';
   private revision = 0;
-  constructor(text: string, private wrap = (value: string, width: number) => wrapAnsi(value, width, { hard: true, trim: false }).split('\n')) { this.append(text); }
+  constructor(text: string, private wrap = wrapPlain) { this.append(text); }
   append(text: string): void {
     if (!text) return;
     this.tail += text; this.revision++;
@@ -29,15 +42,15 @@ export class ResponseDocument {
   }
   text(): string { return this.pages.join('') + this.tail; }
   window(columns: number, count: number, scroll = 0): OutputWindow {
-    columns = Math.max(1, columns);
-    if (columns !== this.columns) { this.columns = columns; this.lines = []; this.renderedPages = 0; this.tailRevision = -1; }
+    columns = Math.max(1, Math.min(4096, Math.floor(columns) || 1));
+    if (columns !== this.columns) { this.columns = columns; this.lines = []; this.renderedPages = 0; this.tailRevision = -1; this.carry = ''; }
     while (this.renderedPages < this.pages.length) {
       const page = this.pages[this.renderedPages++]!;
-      const lines = this.wrap(page, columns);
-      if (page.endsWith('\n')) lines.pop();
+      const lines = this.wrap(this.carry + page, columns);
+      this.carry = lines.pop()!;
       this.lines.push(...lines);
     }
-    if (this.tailRevision !== this.revision) { this.tailLines = this.wrap(this.tail, columns); this.tailRevision = this.revision; }
+    if (this.tailRevision !== this.revision) { this.tailLines = this.wrap(this.carry + this.tail, columns); this.tailRevision = this.revision; }
     const length = this.lines.length + this.tailLines.length, capacity = Math.max(1, count);
     const maximum = Math.max(0, length - capacity), offset = Math.max(0, Math.min(scroll, maximum));
     const start = Math.max(0, length - capacity - offset), end = Math.min(length, start + capacity);

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile, writeFile, mkdir, chmod, symlink } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, chmod, symlink, realpath, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setup, until } from './support/engine.js';
 import { git, committedSnapshot } from '../src/workspace.js';
@@ -272,5 +272,19 @@ test('closing an interrupted code recipe prevents a late result from changing it
     await cook.checkHealth(); await until(() => cook.tasks.get(task.id)!.delivery!.discarded);
     assert.equal(task.closed, true); assert.equal(task.application, undefined); assert.equal(task.text, '');
     assert.equal(await readFile(join(task.recipeWorktree!.directory, 'value.txt'), 'utf8'), 'zero');
+  } finally { await s.close(); }
+});
+
+test('code submission pins the canonical checkout rather than a movable alias', async () => {
+  const s = await setup(async () => ({ completed: true, text: 'done', stopReason: 'end_turn' }), false, () => ({ recipeStages: true }));
+  try {
+    const chief = s.engines[0]!, cook = s.engines[1]!;
+    const repo = await repository(s.root), alias = join(s.root, 'alias'), other = join(s.root, 'other');
+    await git(s.root, ['clone', '--quiet', repo, other]); await symlink(repo, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    const task = await chief.submit('change', { repository: alias, projectId: 'fixture', worker: cook.key });
+    assert.equal(task.repository, await realpath(repo));
+    await unlink(alias); await symlink(other, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    assert.notEqual(await realpath(alias), task.repository);
+    assert.equal(task.repository, await realpath(repo));
   } finally { await s.close(); }
 });

@@ -601,13 +601,14 @@ export class TaskEngine extends EventEmitter {
     if (options.repository) {
       this.preparing++;
       try {
+        const repository = await realpath(options.repository); task.repository = repository;
         const sources = new ProjectSources(this.store);
         const registered = (await sources.list()).find(project => project.id === task.projectId);
-        if (registered && registered.directory !== await realpath(options.repository)) throw new Error('The selected directory does not match the locally pinned project');
+        if (registered && registered.directory !== repository) throw new Error('The selected directory does not match the locally pinned project');
         const source = registered ? await sources.sync(registered.id) : null;
         try {
-          const snapshot = source ? await committedSnapshot(source.repository, source.base, task.id) : await sourceSnapshot(options.repository, task.id); task.baseCommit = snapshot.base;
-          if (task.stage) task.recipeWorktree = await createRecipeWorktree(join(this.store.root, 'recipes', task.id), source?.repository ?? options.repository, snapshot.bytes, task.id, snapshot.base);
+          const snapshot = source ? await committedSnapshot(source.repository, source.base, task.id) : await sourceSnapshot(repository, task.id); task.baseCommit = snapshot.base;
+          if (task.stage) task.recipeWorktree = await createRecipeWorktree(join(this.store.root, 'recipes', task.id), source?.repository ?? repository, snapshot.bytes, task.id, snapshot.base);
           task.sourcePath = join(await this.directory(task), 'source.tar'); await writeFile(task.sourcePath, snapshot.bytes, { flag: 'wx', mode: 0o600 });
         } finally { await source?.release(); }
         if (this.closing) throw new Error('Kitchen engine is closing');
