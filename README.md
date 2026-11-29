@@ -11,7 +11,10 @@
 
 Coding Kitchen helps small dev teams put unused allowance to work. Send a task
 to an available teammate, get the answer and code changes back, then review and
-apply them locally.
+continue the recipe in a local Git worktree.
+
+> **P2P by design. No kitchen server to deploy or manage.** Participants discover
+> each other and exchange tasks, progress and results over encrypted peer connections.
 
 Jobs run in isolated Docker Sandboxes. A cook's credentials, personal files and
 other projects stay outside the task. Team traffic is encrypted and tasks go
@@ -42,7 +45,7 @@ coding-kitchen
 
 Create a kitchen or join with your team's invite. Run `coding-kitchen doctor`
 for the checklist; follow [setup](docs/getting-started.md) for native sign-in,
-runtime configuration and your first task. No npm release yet.
+runtime configuration and your first task. Install from source for this alpha.
 
 ## What you can do
 
@@ -55,10 +58,12 @@ runtime configuration and your first task. No npm release yet.
 
 ## Documentation
 
+- [Roadmap](ROADMAP.md)
 - [Setup and project registration](docs/getting-started.md)
 - [Dashboard, commands and task workflow](docs/usage.md)
 - [Runtime and coding-agent setup](docs/harnesses.md)
 - [Security and operational logs](docs/security.md)
 - [TypeScript API](docs/api.md) · [Development and contributing](docs/development.md)
 
-MIT licensed.
+Free and [MIT licensed](LICENSE). External runtimes and agent services retain
+their own terms; see [licensing and external tools](docs/licensing.md).

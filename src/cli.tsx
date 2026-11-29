@@ -4,13 +4,12 @@ import { parseArgs } from 'node:util';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
-import { render, renderToString } from 'ink';
+import { render } from 'ink';
 import { KitchenStore, type Settings } from './store.js';
 import { createInvite, decodeInvite, encodeInvite } from './membership.js';
 import { configuredHarness, KitchenSession } from './session.js';
 import { ProjectSources } from './project-sources.js';
-import { Dashboard, LiveDashboard, PermissionGate } from './ui.js';
-import { demoView } from './demo.js';
+import { LiveDashboard, PermissionGate } from './ui.js';
 import { commandHandler } from './commands.js';
 import { terminalText } from './harness.js';
 import { CLOUD_LIMIT } from './container-runtime.js';
@@ -30,37 +29,30 @@ const HELP = `Coding Kitchen — private P2P tasks for your team's own coding CL
   coding-kitchen invite                 Print your private team invite
   coding-kitchen runtime setup          Configure an independent sbx profile (--sbx PATH)
   coding-kitchen runtime login docker|codex   Native host-side OAuth; no token import
-  coding-kitchen runtime status         Report runtime and cloud adapter capability
+  coding-kitchen runtime status         Report local runtime readiness
   coding-kitchen runtime verify         Test native isolation with a synthetic credential; no model
   coding-kitchen runtime verify codex   Bounded subscription coding/cancel + isolation verification
-  coding-kitchen runtime mode MODE      cloud-preferred (default), cloud-only, container
   coding-kitchen project add ID PATH    Pin a project once (--branch REF, --remote NAME)
   coding-kitchen project clone ID URL PATH  Clone into a new chosen folder (--branch REF)
   coding-kitchen project add ID PATH --local   Committed local source; no network fetch
   coding-kitchen project list|sync|remove [ID]  Manage approved sources; never push
-  coding-kitchen demo [--snapshot] [--served]   Mock dashboard; no network/model
 
   --state PATH   Separate identity/config directory (default: user data directory)
   --headless     Start without a TUI; permissions default to denied
   --help         Show help
 
 First use offers create/join. In the dashboard: /help. Manual pickup and private
-allowance are defaults. One kitchen per state directory. No npm publication yet.
+allowance are defaults. One kitchen per state directory. No kitchen server is required.
 `;
 async function main(): Promise<void> {
   const parsed = parseArgs({ options: { state: { type: 'string' }, name: { type: 'string' }, harness: { type: 'string' },
-    help: { type: 'boolean' }, json: { type: 'boolean' }, snapshot: { type: 'boolean' }, served: { type: 'boolean' }, headless: { type: 'boolean' }, version: { type: 'boolean' },
+    help: { type: 'boolean' }, json: { type: 'boolean' }, headless: { type: 'boolean' }, version: { type: 'boolean' },
     branch: { type: 'string' }, remote: { type: 'string' }, local: { type: 'boolean' }, sbx: { type: 'string' } }, allowPositionals: true });
   const [first, value] = parsed.positionals, flags = parsed.values;
   if (flags.help) { console.log(HELP); return; }
   if (flags.version) { console.log('0.1.0'); return; }
-  if (first === 'demo') {
-    if (flags.snapshot || !process.stdin.isTTY) { console.log(renderToString(<Dashboard view={demoView(flags.served)} columns={108} />, { columns: 108 })); return; }
-    const initial = render(<Dashboard view={demoView(false)} columns={Math.min(process.stdout.columns || 108, 108)} />);
-    const timer = setTimeout(() => initial.rerender(<Dashboard view={demoView(true)} columns={Math.min(process.stdout.columns || 108, 108)} />), 3500);
-    await initial.waitUntilExit(); clearTimeout(timer); return;
-  }
   let command = first ?? 'start', target = value, cookName = flags.name;
+  if (!['start', 'create', 'join', 'invite', 'status', 'runtime', 'project', 'doctor'].includes(command)) throw new Error('Unknown command. Run coding-kitchen --help.');
   const stateRoot = flags.state ?? process.env.CODING_KITCHEN_HOME ?? join(process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share'), 'coding-kitchen');
   if(command==='doctor'){
     const agent=flags.harness??'codex';if(!AGENT_IDS.includes(agent as AgentId))throw Error('Unknown harness');
@@ -103,7 +95,7 @@ async function main(): Promise<void> {
       if (target === 'status') {
         try { const state=await (await CredentialRuntime.open(store)).status();console.log(JSON.stringify({backend:state.backend,version:state.versionString,stage:state.stage,ready:credentialRuntimeAttested(state),checks:state.checks},null,2)); }
         catch { console.log(CREDENTIAL_RUNTIME_LIMIT); }
-        console.log(CLOUD_LIMIT); return;
+        return;
       }
       if(target==='verify') {
         const runtime=await CredentialRuntime.open(store,flags.sbx);

@@ -132,7 +132,7 @@ export class KitchenSession extends EventEmitter {
   }
 }
 
-export async function configuredHarness(id: Settings['harness'], store?: KitchenStore, mode: Settings['execution'] = 'cloud-preferred'): Promise<Harness> {
+export async function configuredHarness(id: Settings['harness'], store?: KitchenStore, mode: Settings['execution'] = 'container'): Promise<Harness> {
   try {
     if (typeof mode !== 'string' || !['cloud-preferred', 'cloud-only', 'container'].includes(mode)) throw new Error('Unsupported execution mode; execution disabled');
     if (mode === 'cloud-only') throw new Error(CLOUD_LIMIT);

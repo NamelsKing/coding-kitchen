@@ -59,8 +59,8 @@ The invite is a team secret; never log it to a public service.
 
 Production ACP execution fails closed without a trusted local `SandboxLauncher`.
 Bare adapters have `executionReady === false`. `configuredHarness(id, store, mode)`
-selects only an attested credential-injection profile. Old copied-login Docker
-profiles are rejected. A selected agent needs a cook-owned runtime binding. There is no public unsafe launch switch. Do not substitute
+selects only an attested credential-injection profile. A selected agent needs a cook-owned runtime binding. There is no unsafe launch
+switch. Do not substitute
 a plain host `spawn` or a changed working directory for that boundary.
 
 The launcher is supplied by trusted local integration code, never through task
@@ -83,7 +83,8 @@ commands or destinations, and holds no real provider credential.
 
 `ProjectSources(store)` manages locally approved source registrations through
 `add(id, directory, options)`, `list()`, `get(id)`, `sync(id)`, `snapshot(id, taskId)`
-and `remove(id)`. Options are `branch`, `remoteName` (default `origin`) and `local`
+and `remove(id)`. `clone(id, remote, newDirectory, { branch })` clones an approved
+remote into a chief-selected new folder before registering it. Options are `branch`, `remoteName` (default `origin`) and `local`
 (no network). Registered outgoing Code tasks automatically use this source. The
 host-only fetch controller accepts no peer-selected paths, remote URLs or Git
 commands, and never merges into the original checkout. `snapshot` returns bounded
@@ -106,8 +107,7 @@ file maps with an exact-base/clean check, backups and a durable recovery intent.
 operation. It applies the manifest's verified file map, not executable patch
 instructions. `canonicalCodeArtifact` rebuilds peer diffs from the verified file
 map and original source before staging/export/handoff. Generated task repos use
-clean configuration and separate trusted Git metadata. Legacy active workspaces
-without that metadata need a fresh attempt. `createPullRequest` is separate and
+clean configuration and separate trusted Git metadata. Workspaces without that metadata require a fresh attempt. `createPullRequest` is separate and
 uses local Git/gh access.
 
 Limits are enforced before accepting archives or allocating transfer buffers.
@@ -144,7 +144,7 @@ pings use nonces and consecutive misses; public presence is only a scheduling hi
 
 ## Cook project policy
 
-New and legacy settings default to no incoming grants. On the cook, use
+Settings default to no incoming grants. On the cook, use
 `session.setProjectPolicy(policy)` to commit a strict local rule set before
 activating it. `engine.projectPolicy` returns a defensive copy; direct engine
 integrations must pass `EngineOptions.projectPolicy` and persist local changes.

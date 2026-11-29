@@ -20,7 +20,7 @@ export const PROVIDER_DOMAINS: Record<RuntimeProfile, readonly string[]> = {
   codex: ['api.openai.com', 'auth.openai.com', 'chatgpt.com'],
   claude: ['api.anthropic.com', 'claude.ai', 'platform.claude.com', 'auth.anthropic.com'],
 };
-export const CLOUD_LIMIT = 'Cloud-only blocked: documented provider CLIs lack the complete snapshot, final answer/artifact and remote cancellation contract. No cloud job was submitted.';
+export const CLOUD_LIMIT = 'Cloud execution is unavailable. Use the verified local sandbox runtime. No cloud job was submitted.';
 export const LEGACY_CREDENTIAL_LIMIT = 'Live execution disabled: the legacy Docker profile exposes its copied session login to task tools. Configure a verified host credential-injection runtime; old readiness/login records cannot authorize execution.';
 export async function runtimeFingerprint(): Promise<string> {
   const hash = createHash('sha256');

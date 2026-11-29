@@ -3,13 +3,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { renderToString } from 'ink';
 import { Dashboard } from '../src/ui.js';
-import { demoView } from '../src/demo.js';
+import { dashboardFixture } from './support/dashboard.js';
 import { navigate, initialNavigation } from '../src/navigation.js';
 import { outputWindow, reconcileNavigation, rowWindow, terminalLayout } from '../src/viewport.js';
 import type { DashboardView } from '../src/view.js';
 
 function crowded(): DashboardView {
-  const view = demoView();
+  const view = dashboardFixture();
   view.recipes = ['outgoing', 'incoming'].flatMap(direction => Array.from({ length: 23 }, (_, i) => ({
     ...view.recipes[0]!, id: `${direction}-${i}`, direction: direction as 'outgoing' | 'incoming', title: `${direction}-task-${String(i).padStart(2, '0')}`,
     text: Array.from({ length: 80 }, (_, line) => `Output line ${line}: a deliberately long response to exercise wrapping and output scrolling.`).join('\n'),

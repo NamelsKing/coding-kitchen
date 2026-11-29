@@ -30,7 +30,7 @@ test('launch plan requires an immutable image and bounded private runtime, with 
 });
 test('cloud-only and unverified profiles never submit or silently use a host CLI', async () => {
   const cloud = await configuredHarness('codex', undefined, 'cloud-only');
-  assert.equal(cloud.executionReady, false); await assert.rejects(cloud.run({ prompt: 'work', cwd: process.cwd(), onEvent() {} }), /Cloud-only blocked/);
+  assert.equal(cloud.executionReady, false); await assert.rejects(cloud.run({ prompt: 'work', cwd: process.cwd(), onEvent() {} }), /Cloud execution is unavailable/);
   assert.ok(CLOUD_LIMIT.includes('No cloud job was submitted'));
   const host = await configuredHarness('codex'); assert.equal(host.executionReady, false);
   assert.equal((await configuredHarness('cursor', {} as any)).executionReady, false);

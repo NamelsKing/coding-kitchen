@@ -18,6 +18,7 @@
   "files": [
     "dist",
     "README.md",
+    "ROADMAP.md",
     "LICENSE",
     "docs",
     "runtime/Dockerfile",
@@ -40,17 +41,15 @@
     "node": ">=22.20.0"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "node --input-type=module -e \"import { rmSync } from 'node:fs'; rmSync('dist', { recursive: true, force: true });\" && tsc -p tsconfig.json",
     "check": "tsc --noEmit",
     "test": "node --import tsx --test test/*.test.ts test/*.test.tsx",
     "test:network": "node --import tsx --test test/network/*.test.ts",
     "test:runtime": "node --import tsx --test test/runtime/*.test.ts",
     "test:live": "node --import tsx scripts/live-check.ts",
-    "test:live:recipe": "node --import tsx scripts/live-recipe.ts",
-    "demo:frames": "FORCE_COLOR=1 node --import tsx scripts/render-demo.tsx",
-    "demo:live": "FORCE_COLOR=3 node --import tsx scripts/live-showcase.tsx",
     "dev": "node --import tsx src/cli.tsx",
-    "prepack": "npm run build"
+    "prepack": "npm run build",
+    "test:ui:frames": "FORCE_COLOR=1 node --import tsx scripts/render-fixtures.tsx"
   },
   "dependencies": {
     "@agentclientprotocol/claude-agent-acp": "^0.113.0",

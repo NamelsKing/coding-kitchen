@@ -8,7 +8,8 @@ can create/join and send work without running a local cook.
 
 Requires Node **22.20+**, npm and Git. The credential runtime integration targets
 Docker Sandboxes **0.54.1**, a separate `sbx` installation; npm does not install it.
-Offline Docker fixtures additionally need a Docker-compatible Linux engine.
+Building and verifying Kitchen's runtime image also needs a local Docker-compatible
+Linux engine. Docker Desktop is optional; see [licensing](licensing.md).
 Follow Docker Sandboxes’ platform requirements when installing the runtime.
 
 ```sh
@@ -42,8 +43,8 @@ coding-kitchen start
 
 Starting without a saved kitchen offers create/join interactively. The local npm
 link installs `coding-kitchen` on PATH; `kitchen` remains a compatible alias.
-Keep the checkout in place while using the link. This package has not
-been published to npm; there is no `npx` install or automatic publishing workflow.
+Keep the checkout in place while using the link. This alpha is installed from
+source; npm releases are on the [roadmap](../ROADMAP.md).
 
 Use `runtime setup --sbx /absolute/path/to/sbx` if it is not on PATH. Run native
 login yourself in an interactive terminal; Kitchen does not capture login codes
@@ -74,7 +75,17 @@ In the dashboard, `/use parser` selects the registered source for outgoing tasks
 New tasks fetch the pinned branch into private metadata and receive an exact
 committed snapshot. Your working branch and uncommitted files stay untouched.
 No Git credentials, SSH-agent socket, original `.git`, hooks or untracked files
-are sent to a cook. Existing tasks and handoffs keep their original base.
+are sent to a cook. Each recipe starts in its own chief-side Git worktree. Follow-up stages use its
+latest checkpoint rather than changing the original checkout.
 Registration does not grant incoming work; requester/project permissions remain
 separate. `/sync parser` refreshes explicitly, and `project remove parser` removes
 the registration without deleting the original repository or staged results.
+
+To clone into a new chosen folder first:
+
+```sh
+coding-kitchen project clone parser https://github.com/team/parser.git /absolute/new/folder --branch main
+```
+
+The destination must not exist. Use `/use parser`, then send the task. `f` sends
+a follow-up stage; `x` closes an inactive recipe. See [the workflow](usage.md).

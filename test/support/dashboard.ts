@@ -1,6 +1,6 @@
-import type { DashboardView } from './ui.js';
+import type { DashboardView } from '../../src/view.js';
 /** Explicitly mocked, reproducible dashboard data. Never calls a provider or the public DHT. */
-export function demoView(served = false): DashboardView {
+export function dashboardFixture(served = false): DashboardView {
   return { kitchen: 'Small Team Kitchen', locked: true, self: 'Alex', key: 'a'.repeat(64), harness: 'codex', auto: false,
     quota: '8% left · private', discloseAllowance: false, fixture: true, inviteCode: 'CK1.TEST_FIXTURE_ONLY', titleShared: false,
     notice: served ? 'Changes verified. Review locally → /apply a1b2c3d4 yes' : 'Sam accepted. Only you and Sam receive the prompt, source and answer.',

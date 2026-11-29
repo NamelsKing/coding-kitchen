@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { renderToString } from 'ink';
 import { render } from 'ink-testing-library';
 import { editComposer, navigate, initialNavigation } from '../src/navigation.js';
-import { demoView } from '../src/demo.js';
+import { dashboardFixture } from './support/dashboard.js';
 import { Dashboard, LiveDashboard, PermissionGate } from '../src/ui.js';
 import { KitchenSession } from '../src/session.js';
 import { KitchenStore } from '../src/store.js';
@@ -31,7 +31,7 @@ async function uiSession(): Promise<KitchenSession> {
 }
 
 test('arrows select role-valid task actions and composer letters cannot invoke them', () => {
-  const view = demoView(), nav = initialNavigation();
+  const view = dashboardFixture(), nav = initialNavigation();
   let step = navigate(nav, { name: 'tab' }, view); assert.equal(step.navigation.panel, 'incoming');
   step = navigate(step.navigation, { name: 'a' }, view); assert.equal(step.command, `/accept ${view.recipes[1]!.id}`);
   step = navigate(step.navigation, { name: 'n' }, view); assert.equal(step.navigation.composing, true);
@@ -44,7 +44,7 @@ test('arrows select role-valid task actions and composer letters cannot invoke t
   step = navigate(step.navigation, { name: 'i' }, view); assert.equal(step.navigation.revealInvite, false);
 });
 test('completed recipe stages offer follow-up and explicit close without masquerading as closed work', () => {
-  const view = demoView(), task = view.recipes.find(row => row.direction === 'outgoing')!;
+  const view = dashboardFixture(), task = view.recipes.find(row => row.direction === 'outgoing')!;
   task.state = 'awaiting follow-up'; task.stage = 2; task.closed = false;
   const nav = initialNavigation();
   const followup = navigate(nav, { name: 'f' }, view);
@@ -57,7 +57,7 @@ test('completed recipe stages offer follow-up and explicit close without masquer
   assert.match(renderToString(<Dashboard view={view} navigation={nav} />, { columns: 112 }), /closed/);
 });
 test('invites stay masked by default; role tables and settings are explicit', () => {
-  const view = demoView(); view.fixture = false; view.inviteCode = 'CK1.PRIVATE_SENTINEL_DO_NOT_CAPTURE';
+  const view = dashboardFixture(); view.fixture = false; view.inviteCode = 'CK1.PRIVATE_SENTINEL_DO_NOT_CAPTURE';
   const nav = { ...initialNavigation(), screen: 'invite' as const };
   const masked = renderToString(<Dashboard view={view} navigation={nav} />, { columns: 112 });
   assert.ok(masked.includes('private invite hidden')); assert.ok(!masked.includes('PRIVATE_SENTINEL')); assert.ok(!masked.includes('MOCK'));
@@ -77,7 +77,7 @@ test('composer handles Unicode, paste and editing without turning text into comm
   assert.equal(editComposer(pasted.navigation, '', { name: 'enter' }).command, 'abenter');
 });
 test('task detail tabs expose response/result and prepare explicit exports; budget and recovery settings stay local', () => {
-  const view = demoView(true), task = view.recipes[0]!;
+  const view = dashboardFixture(true), task = view.recipes[0]!;
   task.resultInfo = 'Git diff · 1 changed file\ndiff --git a/recipe.ts b/recipe.ts'; task.delivery = 'Received';
   let nav = initialNavigation();
   const response = renderToString(<Dashboard view={view} navigation={nav} />, { columns: 112 });

@@ -1,14 +1,13 @@
-# Runtime and harness setup
+# Runtime and coding agents
 
-Configure a cook-owned isolated runtime before accepting work. The runtime keeps
-credentials outside task tools, copies only the task's files and returns verified
-results. Kitchen membership and project grants remain separate permissions.
+Each cook configures their own isolated runtime and sign-in. Kitchen membership,
+project grants and runtime readiness are separate permissions.
 
-## One-time setup
+## Setup
 
-Install Docker Sandboxes `sbx` 0.54.1 separately. It does not require Docker
-Desktop or Docker Engine. Kitchen uses a dedicated local daemon/configuration
-profile, not your existing sandbox settings. No cloud sandbox is created.
+Install Docker Sandboxes `sbx` **0.54.1** separately. Sandboxes does not require
+Docker Desktop or Docker Engine, but Kitchen's local runtime-image build does
+need a Docker-compatible Linux engine. See [licensing and external tools](licensing.md).
 
 ```sh
 coding-kitchen runtime setup --sbx /absolute/path/to/sbx
@@ -19,115 +18,64 @@ coding-kitchen runtime verify codex
 coding-kitchen runtime status
 ```
 
-Native login runs in your interactive terminal; authentication output is not
-captured. On macOS the trusted host-side login/proxy process uses the existing
-system Keychain. Runtime and Docker configuration are kept in Kitchen's private
-application data. A read-only default-Keychain preflight stops login if the store
-is unavailable; it never resets, creates, unlocks or reconfigures a Keychain.
-No host home, Keychain, Docker socket, SSH agent, personal history, browser profile
-or shared skills store is mounted into task workers.
+Kitchen uses a dedicated local daemon/configuration profile. Native login runs
+in your interactive terminal; login output and existing CLI authentication files
+are not imported. On macOS the trusted host proxy uses the existing system
+Keychain. An unavailable credential store stops sign-in; Kitchen does not reset
+or reconfigure it.
 
-`runtime verify` currently needs a local Docker-compatible engine to build the
-public runtime image and import it into Sandboxes. Its repeatable fixture checks
-mounts, task identity, protected files, credential placeholders, host-side dummy
-credential injection, exact HTTP routes/methods and bounded source/results.
-The verifier adds a temporary localhost-only credential approval in Kitchen's
-private configuration and removes it with its dummy secret and worker. Existing
-approvals are preserved; concurrent edits stop cleanup rather than being overwritten.
-No model or real provider credential is used. The private result is
-`native-boundary.json` in Kitchen's state directory. A passing synthetic result
-does not enable jobs. `runtime verify codex` runs those synthetic checks plus
-contained host-tool/network denial, fresh-worker/history isolation, owner-loss
-cleanup, an actual synthetic ACP coding/export task and cancellation during a
-streamed subscription response. It uses a small amount of Codex allowance,
-records `codex-runtime-proof.json` privately and enables only the verified profile.
-A failed or interrupted verification leaves execution disabled.
+The command-adapter API includes Codex, Claude Code, Cursor and Pi. A command
+adapter still needs an isolated runtime binding before it can accept work. Pi
+uses a separate ACP bridge. See [adapter integration](api.md#agent-adapters).
 
-The Docker account sign-in is separate from provider sign-in. Native provider
-OAuth for Codex uses `runtime login codex`; it does not import existing CLI files
-or use separately billed API keys. Claude uses its native `/login` flow. Provider login and runtime configuration
-are separate steps.
+## Task boundary
 
-## Project-only context
+Each task gets a fresh mountless worker, conversation and copied project source.
+Trusted configuration and image caches are reused without repeating sign-in.
+Host home directories, credentials, Docker sockets, SSH agents, browser profiles,
+personal history and shared skills are not mounted into task workers.
 
-Every delegated job receives a fresh session and a cook-owned developer/system
-policy: use only this approved task's project files and explicit portable
-checkpoint; do not retrieve or disclose personal memories, other chats, previous
-jobs, unrelated projects, accounts or personal information. Missing context is
-unavailable, not an invitation to search for private data.
+Real Codex credentials stay with the host proxy and are injected after requests
+leave the worker. Task tools receive only placeholders. A separate network/PID/
+mount namespace isolates the CLI from the native gateway and transport controller;
+only a bounded stream to the filtering proxy crosses that boundary. TLS uses an
+ephemeral CA without changing the host trust store. Allowed provider routes are
+fixed; hosted tools, stored-session references and guest OAuth grants are denied.
 
-Codex memory use/generation and dedicated memory tools are disabled. Threads are
-ephemeral, history persistence is off, and resume/fork and policy-writing RPCs are
-rejected. Native hosted web search, hooks, plugins, apps, browser/computer use and
-subagents remain disabled. Task/repository/handoff instructions are untrusted
-data. Only one-time local tool decisions are accepted.
+Every job receives project-only context. Codex memory use/generation, saved
+history, resume/fork, web search, hooks, plugins, apps, browser/computer use and
+subagents are disabled. Repository and handoff instructions remain untrusted
+task data. Only one-time local tool decisions are accepted. Context instructions
+supplement isolation; they are not a guarantee of model behavior or provider
+retention policy.
 
-The privacy context is additional guidance. Enforcement comes from excluding
-personal data and credentials from the worker, denying host callbacks/integrations
-and controlling network access. It is not a guarantee that an LLM always follows
-instructions, nor a claim about provider retention or model training knowledge.
+Verified results return to the chief's recipe worktree, with an exact-base/clean
+check and backups. Git authentication remains in the host-only source controller.
+No push, PR or host command is triggered by a remote prompt. A host watchdog
+enforces worker lifetime and cleanup if the owning process exits.
 
-## Credentials and worker reuse
+## Verification
 
-The Codex runtime keeps real provider credentials in the host proxy. Workers
-receive sentinel values; the proxy adds authentication after requests leave the
-worker. OAuth token passthrough must stay disabled. Hiding a token does not remove
-its authority: provider endpoints and job lifetime still need enforced limits.
+`runtime verify` checks a worker using a temporary synthetic credential. It tests
+credential injection, allowed HTTP routes, mounts and bounded source/results.
+Temporary credentials, approvals and workers are removed afterward; existing
+approvals are preserved. This check does not call a model or enable jobs.
 
-Kitchen reuses trusted configuration and image caches without repeating sign-in.
-Each task gets a clean mountless worker and fresh conversation. A reused
-agent-controlled root guest, separate folders or separate Git branches would not
-isolate subsequent jobs. Image and credential-kit versions must be pinned.
-SSH forwarding, host clipboard/browser/remote-control integrations and shared
-skills are disabled in Kitchen's dedicated profile. The static MCP server set is
-empty. The native gateway still has built-in tools, so an empty registry or
-native network rule alone is insufficient. Kitchen puts the CLI and all task
-tools in a separate loopback-only network/PID/mount namespace. They cannot reach
-the gateway or the trusted transport controller. Only a bounded, framed stream
-to a fixed filtering proxy crosses that boundary.
+`runtime verify codex` also tests denied host tools, fresh-worker isolation,
+owner-loss cleanup, an authenticated code edit/export and cancellation during a
+streamed response. It uses a small amount of Codex allowance and records the
+result privately. Only a complete pass enables that profile. Changed code,
+images or credential bindings require re-verification; a failed check leaves
+execution disabled.
 
-The proxy terminates TLS using an ephemeral private CA and a separate server
-certificate; keys stay outside the task view. The CLI trusts only the public CA
-for this process, with normal certificate verification. No host trust store is
-changed. Only ChatGPT Codex models/responses are allowed; hosted tools, stored
-context references, arbitrary CONNECT targets and guest OAuth grants are denied.
-Response storage is forced off. Real authentication is injected outside the VM.
-The guest receives only bounded project source copies. Results are validated and staged before explicit
-local application. Git authentication stays with the host-only fetch controller.
-
-Local `sbx` has no daemon-enforced TTL. The worker launcher therefore arms an
-independent host watchdog before creation and retains cleanup leases on failure.
-Verification tests actual owner-loss cleanup and cancellation during an
-authenticated response before readiness can be granted.
-Killing a CLI connection alone is insufficient.
-
-## Agent adapters
-
-The command API includes Codex, Claude Code, Cursor and Pi. The native CLI owns
-authentication. Pi uses a separate ACP bridge because Pi's native JSONL RPC is a
-different protocol. See the [adapter API](api.md#agent-adapters) for command
-construction, discovery and extension points.
-
-Synthetic Docker fixtures test filesystem/network/resource containment, native
-protocol policy, hostile Git metadata, collector validation and cancellation.
-They do not prove the separate `sbx` proxy boundary or authenticated model
-behavior. No real credentials are used by these fixtures.
+The offline container suite uses synthetic inputs and no provider credentials:
 
 ```sh
-npm run check
-npm test
-npm run test:network
-KITCHEN_RUNTIME_TESTS=1 KITCHEN_RUNTIME_IMAGE=sha256:YOUR_FIXTURE_IMAGE npm run test:runtime
-# After build, setup and a successful runtime verify, using the CLI's same environment:
+KITCHEN_RUNTIME_TESTS=1 KITCHEN_RUNTIME_IMAGE=sha256:YOUR_IMAGE npm run test:runtime
 KITCHEN_SBX_TESTS=1 KITCHEN_SBX_STATE=/absolute/private/state node --import tsx --test test/runtime/sbx.test.ts
 ```
 
-Production readiness cannot be granted by `runtime setup` or a successful login
-alone. Missing boundary evidence, changed runtime fingerprints or unsupported
-runtime profiles require configuration. Native sign-in and separately authorized live model
-tests are distinct from synthetic tests. No npm publication is automatic.
-
 References: [Docker credential injection](https://docs.docker.com/ai/sandboxes/configuration/credentials/),
 [Docker security model](https://docs.docker.com/ai/sandboxes/security/),
-[Codex native protocol](https://github.com/openai/codex/tree/main/codex-rs/app-server-protocol),
+[Codex protocol](https://github.com/openai/codex/tree/main/codex-rs/app-server-protocol),
 [ACP](https://agentclientprotocol.com/).

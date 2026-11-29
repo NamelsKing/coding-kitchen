@@ -11,7 +11,7 @@ import { runtimeFingerprint, type RuntimeProfile } from './container-runtime.js'
 
 export const SBX_VERSION = 'v0.54.1';
 export const HOST_INTEGRATIONS = ['ssh.agentForwardingEnabled', 'clipboard.imagePaste', 'claude.chrome', 'claude.remoteControl'] as const;
-export const CREDENTIAL_RUNTIME_LIMIT = 'Credential-injection runtime is not verified. Legacy copied-login profiles cannot execute work. Finish runtime setup, native sign-in and runtime verify codex. Sign-in alone does not authorize execution.';
+export const CREDENTIAL_RUNTIME_LIMIT = 'Runtime is not verified. Run runtime setup, complete native sign-in and run runtime verify codex before accepting work.';
 const SHA = z.string().regex(/^[a-f0-9]{64}$/);
 const execute = promisify(execFile);
 export const CredentialRuntimeState = z.object({
