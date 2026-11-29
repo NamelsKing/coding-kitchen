@@ -48,7 +48,7 @@ test('approved manual/automatic work and forged payloads cannot enable a cloud-o
   const s=await setup(async()=>{throw Error('No model should run')});
   try{
     const [requester,cook]=s.engines;
-    cook!.harness=await configuredHarness('codex',s.stores[1],'cloud-only');await cook!.setAuto(true);await cook!.announce();
+    cook!.harness=await configuredHarness('codex',s.stores[1],'cloud-only');await assert.rejects(cook!.setAuto(true),/Set up and verify a backend/);await cook!.announce();
     await until(()=>requester!.cooks.get(cook!.key)?.presence.accepting===false);
     const task=await requester!.submit('PRIVATE_CLOUD_ONLY_TASK',{worker:cook!.key});await until(()=>cook!.tasks.has(task.id));
     assert.equal(cook!.tasks.get(task.id)!.state,'offered');await assert.rejects(cook!.accept(task.id),/Cloud execution is unavailable/);

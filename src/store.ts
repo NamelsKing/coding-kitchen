@@ -110,6 +110,7 @@ export class KitchenStore {
         await link(temporary, path); this.lockToken = token;
       } finally { await rm(temporary, { force: true }); }
       this.identity = await loadIdentity(this.root);
+      await (await import('./kitchen-lifecycle.js')).finishKitchenArchive(this);
       await this.logs.open(); this.logs.record('store.open');
       this.ownership = database;
     } catch (error) {

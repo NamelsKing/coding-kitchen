@@ -178,7 +178,14 @@ await session.engine.submit('Fix empty input', {
 });
 ```
 
-The authenticated requester key and ID must match the cook's Code rule.
+`session.updateProjectPolicy(current => next)` evaluates local edits inside the
+persistence queue, so overlapping changes cannot undo a revocation. Helpers
+`setKitchenScope(policy, kind, enabled, projectId?)` and
+`setRequesterPermission(policy, key, kind, enabled, projectId?)` return validated
+policies. A shared kitchen scope is an explicit cook opt-in for currently
+admitted members; per-member denials take precedence.
+
+Without a shared kitchen scope, the authenticated requester key and ID must match the cook's Code rule.
 Questions/Files use separate per-requester flags. IDs contain 1–64 lowercase
 letters/numbers/dots/underscores/hyphens and cannot select a host folder. Their
 contents are still untrusted; labels do not prove repository provenance.

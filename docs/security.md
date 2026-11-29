@@ -19,7 +19,9 @@
 - Local identity and task history are private files outside the source checkout,
   under `$XDG_DATA_HOME/coding-kitchen` or `~/.local/share/coding-kitchen`.
   `--state PATH` / `CODING_KITCHEN_HOME` override this location. One process and
-  one active kitchen per state directory. Keep that directory private.
+  one active kitchen per state directory. Keep that directory private. Leaving archives
+  kitchen records while retaining signed governance checkpoints, local runtime sign-in
+  and cook time limits. Joining a different kitchen starts with incoming grants closed.
 - Tasks run as an unprivileged user inside separate mount, network and process
   namespaces, without host folders, a normal home, Docker socket or SSH-agent
   mount. Runtime/OS files are read-only. CPU, memory, process count, lifetime and

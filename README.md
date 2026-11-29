@@ -27,7 +27,7 @@ also lets contributors integrate another harness.
 
 <br clear="right" />
 
-![Three cooks exchange tasks and return real code changes.](docs/kitchen-demo.gif)
+![Two cooks use the guided app and return real Codex code changes.](docs/kitchen-demo.gif)
 
 ## Quick start
 
@@ -39,75 +39,80 @@ The CLI shows what's missing on first start.
 npm install --global coding-kitchen
 ```
 
-Run `coding-kitchen doctor` to check local requirements.
+Open the app:
+
+```sh
+coding-kitchen
+```
+
+From here, use the app's menus. Click a choice in a compatible terminal, or use
+**↑/↓** and **Enter**. **Tab** moves between fields; paste paths, invites and
+prompts with **Ctrl+V** or your terminal's Paste command.
 
 ## Your first kitchen
 
-The examples below use Alex and Sam. **Chief** means the person requesting work;
-**cook** means the teammate accepting it. The same person can do both.
+**Chief** means the person sending work; **cook** means the teammate accepting it.
+The same person can do both. A chief does **not** need a local execution backend.
 
-### 1. Create a kitchen and share its invite
+### 1. Create, invite, join
 
-```sh
-coding-kitchen create "Small Team Kitchen" --name Alex --harness codex
-coding-kitchen start
-```
+Choose **Create a kitchen**, enter your name and a kitchen name. Open
+**Invite & kitchen** (**i**) → **Copy private invite**, then share it privately.
+Your teammate opens the app, chooses **Join a kitchen** and pastes that one invite.
 
-Press **i** to open **Invite**, then **c** to copy the private invite. Send it to
-your teammate privately. One invite is enough; there is no kitchen server to set up.
+<img src="docs/screenshots/invite.png" width="720" alt="In-app Invite and kitchen menu with Copy private invite selected" />
 
-<img src="docs/screenshots/invite.png" width="720" alt="Invite screen: press i to open it, then c to copy the hidden private invite" />
+### 2. Admit your teammate
 
-Sam joins from another computer:
+Open **Menu → Cooks & membership**, choose the applicant and confirm.
+Names have public fingerprints so you can distinguish two people with the same
+name. Public keys and the signed roster synchronize automatically; nobody needs
+to paste a peer key. Private identity keys stay on their own computers.
 
-```sh
-coding-kitchen join 'CK1.…' --name Sam --harness codex
-coding-kitchen start
-```
+<img src="docs/screenshots/approve-cook.png" width="720" alt="Named applicant admission in the app's Cooks and membership menu" />
 
-### 2. Approve your teammate
+When the initial team is ready, choose **Invite & kitchen → Lock kitchen**.
+Later additions and removals need a majority of approved members, with votes
+available in **Cooks & membership**.
 
-On Alex's dashboard, press **Tab** until **Cooks** is selected, use **↑/↓** to
-select Sam, then press **a** to approve. Sam can now communicate with the kitchen.
-When everyone has joined, type **`/lock`** and press **Enter**. Later membership
-changes require a majority of approved cooks.
+### 3. Set up a project and cook
 
-<img src="docs/screenshots/approve-cook.png" width="720" alt="Cooks panel with Sam awaiting admission and the a approve selected cook shortcut below" />
+On the chief's computer, open **Projects** (**p**) → **Add existing project folder**
+or **Clone a project into a new folder**. Choose a short project ID and paste the
+local folder. New code recipes use its committed source and a dedicated recipe
+Git worktree; your original checkout stays unchanged.
 
-### 3. Choose a project and let a cook accept work
+A cook opens **Backend** (**b**) for the requirement check, isolated runtime setup,
+native sign-in and verification. These are app actions. Sign-in temporarily uses
+the terminal, then returns to the app; credentials never enter a task.
 
-On Alex's computer, register the project once:
+Under **Projects**, enable cooking for the agreed project ID. A cook can use
+**Allow incoming project by ID** without maintaining another checkout: source
+arrives privately from the chief after acceptance. Text questions and standalone
+files have their own switches. Member-specific restrictions are under
+**Cooks & membership → name → Incoming access**.
 
-```sh
-coding-kitchen project add parser /absolute/path/to/parser --branch main
-```
+### 4. Send, review, continue
 
-On Sam's computer, complete [runtime setup](docs/harnesses.md) with Sam's own
-sign-in. In Sam's dashboard, allow work from Alex for that project:
+Choose **New recipe** (**n**) → task type → project → cook, then type or paste your
+request. An optional shared title is the only task text visible to other members.
+The cook selects the offer under **Incoming**, presses **Enter**, and chooses
+**Accept & cook**. If the backend isn't ready, the app offers setup and starts no work.
+Manual pickup is the default; automatic pickup and daily cook hours are in **Settings**.
 
-```text
-/project allow ALEX_KEY parser
-```
+<img src="docs/screenshots/accept-recipe.png" width="720" alt="Recipe actions with Accept and cook selected in the terminal app" />
 
-Replace `ALEX_KEY` with Alex's public cook key from `coding-kitchen status`.
-Admission and permission to run tasks are separate. For text-only questions, use
-`/questions ALEX_KEY on`; [project policy](docs/usage.md#cook-project-policy)
-covers the other permissions.
+Progress and the final response return privately. Verified changes land in the
+recipe worktree; conflicts wait for review. **Enter** on a recipe opens follow-up,
+export, reassignment and closing actions. Continue through several stages and
+close the recipe when you're done. Creating a PR remains an explicit local action.
 
-In Alex's dashboard, submit **`/use parser`**, then **`/to SAM_KEY`** (Sam's public
-cook key). Press **n**, write a task and press **Enter**. Sam selects it under
-**Incoming** and presses **a** to accept or **d** to decline. Automatic pickup
-is optional under **s → Settings**.
+To switch teams, choose **Invite & kitchen → Leave kitchen**. This computer
+disconnects and returns to **Create / Join**. Local history, source folders,
+sign-in and daily time budget remain; incoming grants start closed in the next kitchen.
+There is one active kitchen at a time. Leaving does not delete anyone else's kitchen.
 
-<img src="docs/screenshots/accept-recipe.png" width="720" alt="Sam's Incoming list with Handle empty parser input selected and a accept or d decline shortcuts" />
-
-Once accepted, the prompt and committed source go privately to Sam. Progress and
-the final response return to Alex. Verified code changes land in the recipe's
-own Git worktree; conflicts stay ready for review. Alex's original checkout
-stays unchanged. Use **v**
-for **Response / Result**, **f** for a follow-up in the same recipe, and **x**
-to close it when the work is finished. Exporting or creating a PR remains an
-explicit action; see [the complete workflow](docs/usage.md).
+Advanced commands and API usage are in the [workflow reference](docs/usage.md).
 
 ## What you can do
 

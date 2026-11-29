@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Box, Text, useInput, usePaste } from 'ink';
+import { Box, Text, useInput, usePaste, useApp } from 'ink';
 import { EventEmitter } from 'node:events';
 import type { RequestPermissionRequest } from '@agentclientprotocol/sdk';
 import { terminalText } from './harness.js';
@@ -8,6 +8,9 @@ import { CHEF_HEAD_PIXELS, PixelSprite } from './brand.js';
 import { sessionView, taskRows, type DashboardView } from './view.js';
 import { editComposer, initialNavigation, navigate, type Navigation } from './navigation.js';
 import { copyText, readText } from './clipboard.js';
+import { mousePress } from './terminal-mouse.js';
+import { AppActions } from './app-actions.js';
+import { FlowPanel, menu, type Flow } from './workflow.js';
 import { encodeInvite } from './membership.js';
 import type { CommandResult } from './commands.js';
 import { activeRecipe, recipeWindow, reconcileNavigation, rowWindow, tableHeight, terminalLayout } from './viewport.js';
@@ -53,8 +56,8 @@ function Invite({ view, nav }: { view: DashboardView; nav: Navigation }): React.
   return <Box flexDirection="column" borderStyle="round" borderColor="cyan" paddingX={2} minHeight={24}>
     <Text bold color="cyan">INVITE A COOK</Text><Text dimColor>c copy private invite · v reveal/hide · Esc back</Text>
     <Box marginY={1} borderStyle="round" borderColor="yellow" padding={1}><Text wrap="wrap">{nav.revealInvite ? view.inviteCode : 'CK1. [private invite hidden]'}</Text></Box>
-    <Text bold>1  Share the invite privately</Text><Text>   Teammate runs kitchen join INVITE --name NAME</Text>
-    <Box marginTop={1} flexDirection="column"><Text bold>2  Approve the new cook</Text><Text>   Open Cooks, select their key and press a.</Text></Box>
+    <Text bold>1  Share the invite privately</Text><Text>   Teammate opens app → Join kitchen → paste invite</Text>
+    <Box marginTop={1} flexDirection="column"><Text bold>2  Approve the new cook</Text><Text>   Open Cooks, select their name and press a.</Text></Box>
     <Box marginTop={1} flexDirection="column"><Text bold>3  Lock the kitchen when your team is ready</Text><Text>   After locking, membership changes need a majority.</Text></Box>
     <Box marginTop={1} flexDirection="column"><Text wrap="truncate-end" color="green">Approved: {view.cooks.filter(c => !c.pending).map(c => c.name).join(', ')}</Text><Text wrap="truncate-end" color="yellow">Waiting: {view.cooks.filter(c => c.pending).map(c => c.name).join(', ') || 'nobody'}</Text></Box>
   </Box>;
@@ -62,34 +65,35 @@ function Invite({ view, nav }: { view: DashboardView; nav: Navigation }): React.
 function Help(): React.JSX.Element {
   return <Box flexDirection="column" borderStyle="round" borderColor="cyan" paddingX={1} minHeight={24}>
     <Text bold color="cyan">KITCHEN CONTROLS</Text><Text dimColor>Esc returns to tasks</Text>
-    <Text>{'\nTab / ← →    tasks / cooks · ↑↓ select\nPgUp/PgDn    page · Home/End first/last\nv            Response / Result · e export\nCtrl+↑/↓     output · Ctrl+Home/End start/end\nn / /        new task / command · Esc back\ns / i / ?    Settings / Invite / Help\n\nIncoming: a accept · d decline · c claim\nOutgoing: f follow-up · x close · o assign · h handoff\nCooks: a approve · l prepare /lock\n\n/followup ID TEXT · /close ID\n/stage ID N history · /show ID current stage\n/cancel ID · /apply ID yes · /pr ID yes\n/hours N|unlimited · /recovery auto|manual\n/vote ID yes|no · /files · /question\n/quit closes this instance'}</Text>
+    <Text>{'\nm / n        Menu / New recipe\np / b        Projects / Backend\ns / i        Settings / Invite & kitchen\nt / /        Quick text / Advanced command\n\nTab / ← →    Tasks / Cooks\n↑↓ / PgUpDn  Select / Page\nEnter        Recipe or cook actions\nv            Response / Result\nCtrl+↑↓      Scroll response\nCtrl+V       Paste into the focused field\nEsc          Back to dashboard\nCtrl+C       Quit dashboard; copy in forms\n\nMenus support click or arrows + Enter.\nUse /help for advanced command reference.'}</Text>
   </Box>;
 }
-export function Dashboard({ view, navigation = initialNavigation(), input = '', columns = 112, rows: terminalRows = 44, interactive = false }: {
-  view: DashboardView; navigation?: Navigation; input?: string; columns?: number; rows?: number; interactive?: boolean;
+export function Dashboard({ view, navigation = initialNavigation(), input = '', columns = 112, rows: terminalRows = 44, interactive = false, workflow }: {
+  view: DashboardView; navigation?: Navigation; input?: string; columns?: number; rows?: number; interactive?: boolean; workflow?: React.ReactNode;
 }): React.JSX.Element {
   const layout = terminalLayout(terminalRows, columns, view.proposals.length), nav = reconcileNavigation(navigation, view, layout), rows = nav.panel === 'cooks' ? [] : taskRows(view, nav.panel);
-  if (layout.tooSmall) return <Box flexDirection="column" padding={1}><Text bold color="yellow">CODING KITCHEN</Text><Text>Resize to at least 76 columns × 36 rows.</Text><Text dimColor>Current: {columns} × {terminalRows}. Ctrl+C closes this instance.</Text></Box>;
   const active = activeRecipe(view, nav), cookPage = rowWindow(view.cooks, nav.rows.cooks, layout.cookRows, nav.offsets?.cooks);
   const detailHeight = layout.bodyRows - tableHeight(taskRows(view, 'outgoing').length, layout.taskRows) - tableHeight(taskRows(view, 'incoming').length, layout.taskRows);
-  const output = nav.screen === 'dashboard' ? recipeWindow(active, view.harness, nav.detailTab, Math.floor((columns - 2) * .73) - 4, detailHeight - 5, nav.detailScroll) : { text: '', range: '' };
+  const output = !layout.tooSmall && nav.screen === 'dashboard' ? recipeWindow(active, view.harness, nav.detailTab, Math.floor((columns - 2) * .73) - 4, detailHeight - 5, nav.detailScroll) : { text: '', range: '' };
   const selectedTask = nav.panel === 'cooks' ? null : rows[nav.rows[nav.panel]];
   const chosenCook = view.cooks[nav.rows.cooks];
   const chars = Array.from(input), caret = Math.min(nav.cursor, chars.length), start = Math.max(0, caret - (columns - 18));
   const before = chars.slice(start, caret).join('').replaceAll('\n', '↵'), at = (chars[caret] ?? ' ').replaceAll('\n', '↵'), after = chars.slice(caret + 1, start + columns - 12).join('').replaceAll('\n', '↵');
   const cookActions = chosenCook?.pending ? 'a approve selected cook · i Invite' : chosenCook && chosenCook.key !== view.key ? `Enter send a task to ${chosenCook.name} · i Invite` : 'i Invite · l prepare kitchen lock';
   const actions = nav.screen !== 'dashboard' ? 'Esc back · / commands' : nav.panel === 'cooks' ? cookActions : selectedTask?.stage && nav.panel === 'outgoing' && selectedTask.state === 'awaiting follow-up' ? 'f follow-up · x close recipe · v Response/Result · e export' : selectedTask?.state === 'conflict' ? 'Result retained · /apply ID yes to retry after resolving local edits' : selectedTask?.state === 'closed' ? 'Recipe closed · v Response/Result · e export' : selectedTask?.state === 'offered' && nav.panel === 'incoming' ? 'a accept · d decline' : selectedTask?.state === 'available' ? 'c claim task' : selectedTask?.state === 'done' && nav.panel === 'outgoing' && selectedTask.kind === 'code' ? 'v Response/Result · e export · /apply ID yes · /pr ID yes' : selectedTask?.state === 'done' && nav.panel === 'outgoing' ? 'v Response/Result · e export result' : nav.panel === 'outgoing' ? 'o assign cook · h handoff · / for commands' : '/ for task commands';
-  return <Box flexDirection="column" width={columns} paddingX={1}>
+  return <Box flexDirection="column">
+    <Box display={layout.tooSmall ? 'flex' : 'none'} flexDirection="column" padding={1}><Text bold color="yellow">CODING KITCHEN</Text><Text>Resize to at least 76 columns × 36 rows.</Text><Text dimColor>Current: {columns} × {terminalRows}. Esc returns; Ctrl+C closes this instance.</Text></Box>
+    <Box display={layout.tooSmall ? 'none' : 'flex'} flexDirection="column" width={columns} paddingX={1}>
     <Box marginBottom={1} gap={2}>
       <PixelSprite pixels={CHEF_HEAD_PIXELS} />
       <Box flexDirection="column" justifyContent="center" width={columns - 16} height={5}>
         <Box height={1} flexShrink={0} justifyContent="space-between"><Text bold color="yellow">CODING KITCHEN</Text><Text dimColor>v0.1.1 · {view.fixture ? 'TEST FIXTURE' : 'private P2P'}</Text></Box>
         <Box height={1} flexShrink={0}><Text>{view.kitchen} <Text dimColor>· {view.locked ? 'locked / majority votes' : 'setup / creator approval'}</Text></Text></Box>
         <Box height={1} flexShrink={0} justifyContent="space-between"><Text><Text color="green">●</Text> {view.self} · {view.harness} · {view.auto ? 'auto pickup' : 'manual pickup'}</Text><Text dimColor>{view.quota}</Text></Box>
-        <Box height={1} flexShrink={0}><Text color="cyan">[Tab] Tasks / Cooks    [s] Settings    [i] Invite    [?] Help</Text></Box>
+        <Box height={1} flexShrink={0}><Text color="cyan">[m] Menu  [n] Recipe  [p] Projects  [b] Backend  [i] Invite  [s] Settings</Text></Box>
       </Box>
     </Box>
-    <Box>
+    {workflow ? <Box flexDirection="column" minHeight={layout.bodyRows}>{workflow}</Box> : <Box>
       <Box flexDirection="column" width="73%">
         {nav.screen === 'settings' ? <Settings view={view} nav={nav} /> : nav.screen === 'invite' ? <Invite view={view} nav={nav} /> : nav.screen === 'help' ? <Help /> : <>
           <RecipeTable view={view} panel="outgoing" nav={nav} capacity={layout.taskRows} /><RecipeTable view={view} panel="incoming" nav={nav} capacity={layout.taskRows} />
@@ -112,12 +116,13 @@ export function Dashboard({ view, navigation = initialNavigation(), input = '', 
         <Text dimColor>{cookPage.range}</Text>
         {view.proposals.slice(0, 2).map(proposal => <Text key={proposal.id} wrap="truncate-end" color="yellow">Vote {proposal.id.slice(0, 6)} · {proposal.summary} · {proposal.votes}</Text>)}
       </Box>
-    </Box>
-    {view.permission && <Box flexDirection="column" borderStyle="round" borderColor="red" paddingX={1}><Text bold color="red">LOCAL TOOL PERMISSION · /allow once or /deny</Text><Text>{view.permission}</Text></Box>}
-    <Text color="cyan" wrap="truncate-end">{actions}</Text>
+    </Box>}
+    {view.permission && !workflow && <Box flexDirection="column" borderStyle="round" borderColor="red" paddingX={1}><Text bold color="red">LOCAL TOOL PERMISSION · y allow once · d deny</Text><Text>{view.permission}</Text></Box>}
+    <Text color="cyan" wrap="truncate-end">{workflow ? '↑↓ choose · Enter select · Tab fields · Ctrl+V paste · Esc back' : actions}</Text>
     <Text dimColor wrap="truncate-end">{view.notice || ' '}</Text>
-    <Text dimColor wrap="truncate-end">{nav.composing ? 'COMPOSER · Enter sends · Ctrl+V paste · Esc back' : '↑↓ select · PgUp/PgDn page · Home/End · Tab panels · n new'}   {view.repository ? `Code: ${view.repository} · ${view.projectId ?? '/project ID required'}` : view.taskMode === 'files' ? 'Files task' : 'Text question'}{view.destinationName ? ` → ${view.destinationName}` : ''}</Text>
+    <Text dimColor wrap="truncate-end">{nav.composing ? 'COMPOSER · Enter sends · Ctrl+V paste · Esc back' : '↑↓ select · PgUp/PgDn page · Home/End · Tab panels · n new recipe · t quick text'}   {view.repository ? `Code: ${view.repository} · ${view.projectId ?? '/project ID required'}` : view.taskMode === 'files' ? 'Files task' : 'Text question'}{view.destinationName ? ` → ${view.destinationName}` : ''}</Text>
     <Box borderStyle="round" borderColor={nav.composing ? 'yellow' : 'gray'} paddingX={1}><Text color="yellow">chef ❯ </Text><Text wrap="truncate-end">{interactive && nav.composing ? <>{before}<Text inverse>{at}</Text>{after}</> : input || 'Press n to write a task, / for a command'}</Text></Box>
+    </Box>
   </Box>;
 }
 
@@ -138,9 +143,13 @@ export class PermissionGate extends EventEmitter {
     this.decide?.(option?.optionId ?? null);
   }
 }
-export function LiveDashboard({ session, gate, onCommand, clipboardReader = readText }: { session: KitchenSession; gate: PermissionGate; onCommand(command: string): Promise<CommandResult>; clipboardReader?(): Promise<string> }): React.JSX.Element {
+export function LiveDashboard({ session, gate, onCommand, clipboardReader = readText, onLeave = () => {} }: { session: KitchenSession; gate: PermissionGate; onCommand(command: string): Promise<CommandResult>; clipboardReader?(): Promise<string>; onLeave?(): void }): React.JSX.Element {
   const [, refresh] = useState(0), [nav, setNav] = useState(initialNavigation), [notice, setNotice] = useState(''), [repository, setRepository] = useState<string | null>(null), [selected, setSelected] = useState<string | null>(null), [titleShared, setTitleShared] = useState(false), [destinationName, setDestinationName] = useState<string | null>(null), [taskMode, setTaskMode] = useState('question');
   const [size, setSize] = useState(() => ({ columns: process.stdout.columns || 112, rows: process.stdout.rows || 44 }));
+  const { suspendTerminal } = useApp();
+  const [flow, setFlow] = useState<Flow | null>(null), [flowVersion, setFlowVersion] = useState(0);
+  const flowRef = useRef<Flow | null>(null), openRevision = useRef(0);
+  const showFlow = (next: Flow | null): void => { openRevision.current++; flowRef.current = next; setFlow(next); setFlowVersion(n => n + 1); };
   const [projectId, setProjectId] = useState<string | undefined>();
   const [stageDetail, setStageDetail] = useState<CommandResult['stageDetail']>();
   useEffect(() => {
@@ -173,6 +182,17 @@ export function LiveDashboard({ session, gate, onCommand, clipboardReader = read
     navigationRef.current = next; viewRef.current = view; sizeRef.current = size;
     if (['outgoing', 'incoming', 'cooks'].some(p => { const panel = p as keyof Navigation['rows']; return nav.rows[panel] !== next.rows[panel] || nav.anchors?.[panel] !== next.anchors?.[panel] || nav.offsets?.[panel] !== next.offsets?.[panel]; })) setNav(next);
   });
+  const applyResult = (result: CommandResult): void => {
+      setNotice(terminalText(result.notice ?? 'Ready.'));
+      setStageDetail(result.stageDetail);
+      if (result.selected) { setSelected(result.selected); setNav(current => ({ ...current, screen: 'dashboard', panel: 'outgoing', anchors: { ...current.anchors, outgoing: result.selected! }, detailScroll: 0 })); }
+      if (result.taskMode) setTaskMode(result.taskMode);
+      if (result.projectId) setProjectId(result.projectId);
+      if ('repository' in result) setRepository(result.repository ?? null);
+      if ('destinationName' in result) setDestinationName(result.destinationName ?? null);
+  };
+  const actions = new AppActions(session, { command: onCommand, result: applyResult, leave: onLeave, suspend: action => suspendTerminal(action) });
+  const openFlow = (next: Flow | Promise<Flow>): void => { const version = ++openRevision.current; void Promise.resolve(next).then(value => { if (version === openRevision.current) showFlow(value); }).catch(error => { if (version === openRevision.current) setNotice(terminalText(error.message)); }); };
   const submit = (command: string, keepComposer = false): void => {
     setNav(current => ({ ...current, composing: keepComposer, input: '' })); setNotice('Working…');
     void onCommand(command).then(result => {
@@ -197,15 +217,22 @@ export function LiveDashboard({ session, gate, onCommand, clipboardReader = read
   };
   const paste = (text: string): void => {
     editorRevision.current++;
-    if (terminalLayout(sizeRef.current.rows, sizeRef.current.columns).tooSmall) return;
+    if (gate.current || terminalLayout(sizeRef.current.rows, sizeRef.current.columns).tooSmall) return;
+    openRevision.current++;
     const current = navigationRef.current;
     const base: Navigation = current.composing ? current : { ...current, screen: 'dashboard', composing: true, input: '', cursor: 0 };
     const result = editComposer(base, text, { name: 'paste' });
     navigationRef.current = result.navigation; setNav(result.navigation);
     if (result.notice) setNotice(result.notice);
   };
-  usePaste(paste);
+  usePaste(text => { if (!flowRef.current) paste(text); });
   useInput((input, key) => {
+    const tooSmall = terminalLayout(sizeRef.current.rows, sizeRef.current.columns).tooSmall;
+    if (tooSmall && key.ctrl && input === 'c') { submit('/quit'); return; }
+    if (tooSmall && key.escape) { showFlow(null); return; }
+    if (tooSmall || gate.current || flowRef.current || mousePress(input)) return;
+    if (key.ctrl && input === 'c') { submit('/quit'); return; }
+    openRevision.current++;
     const revision = ++editorRevision.current;
     if (key.ctrl && input === 'v') {
       void clipboardReader().then(text => { if (editorRevision.current === revision) paste(text); })
@@ -213,6 +240,26 @@ export function LiveDashboard({ session, gate, onCommand, clipboardReader = read
       return;
     }
     const current = navigationRef.current;
+    if (!current.composing && !key.ctrl && !key.meta) {
+      if (input === 'm') { openFlow(actions.home()); return; }
+      if (input === 'p') { openFlow(actions.projects()); return; }
+      if (input === 'b') { openFlow(actions.backend()); return; }
+      if (input === 's') { openFlow(actions.settings()); return; }
+      if (input === 'i') { openFlow(actions.kitchen()); return; }
+      if (input === 'n') { openFlow(actions.recipe()); return; }
+      if (input === 't') { const next = { ...current, screen: 'dashboard' as const, composing: true, input: '', cursor: 0 }; navigationRef.current = next; setNav(next); return; }
+      if (current.panel === 'cooks' && (input === 'a' || key.return)) {
+        const cook = viewRef.current.cooks[current.rows.cooks];
+        if (cook?.pending || input === 'a') openFlow(actions.members());
+        else if (cook && cook.key !== viewRef.current.key) openFlow(actions.recipe(cook.key));
+        return;
+      }
+      if (input === 'l') { openFlow(actions.kitchen()); return; }
+      if (current.panel !== 'cooks' && (key.return || ['a','c','f','e','o','x'].includes(input))) {
+        const task = taskRows(viewRef.current, current.panel)[current.rows[current.panel]];
+        if (task) { openFlow(actions.task(task.id)); return; }
+      }
+    }
     const name = key.upArrow ? 'up' : key.downArrow ? 'down' : key.leftArrow ? 'left' : key.rightArrow ? 'right' : key.pageUp ? 'pageup' : key.pageDown ? 'pagedown' : key.home ? 'home' : key.end ? 'end' : key.backspace ? 'backspace' : key.delete ? 'delete' : key.tab ? 'tab' : key.escape ? 'escape' : key.return ? 'enter' : input.length > 1 ? 'paste' : input;
     const currentView = viewRef.current, dimensions = sizeRef.current, layout = terminalLayout(dimensions.rows, dimensions.columns, currentView.proposals.length);
     if (layout.tooSmall && !(key.ctrl && input === 'c')) return;
@@ -225,5 +272,14 @@ export function LiveDashboard({ session, gate, onCommand, clipboardReader = read
     if (result.command) submit(result.command, result.navigation.composing);
     if (result.copyInvite) void copyText(encodeInvite(session.membership.invite)).then(() => setNotice('Private invite copied.')).catch(error => setNotice(error.message));
   });
-  return <Dashboard view={view} navigation={nav} input={nav.input} columns={size.columns} rows={size.rows} interactive />;
+  const permission = gate.current, tooSmall = terminalLayout(size.rows, size.columns).tooSmall;
+  const permissionText = permission ? terminalText(JSON.stringify(permission.toolCall, null, 2)) : '';
+  const permissionFlow = permission ? menu('LOCAL TOOL PERMISSION', [
+    { label: 'Deny', run: () => { if (gate.current === permission) gate.resolve(false); return null; } },
+    ...(permissionText.length <= 1800 ? [{ label: 'Allow once', run: () => { if (gate.current === permission) gate.resolve(true); return null; } }] : []),
+  ], permissionText.length <= 1800 ? permissionText : 'Tool details exceed the review view. Deny this request.') : null;
+  return <Dashboard view={view} navigation={nav} input={nav.input} columns={size.columns} rows={size.rows} interactive workflow={flow || permissionFlow ? <Box flexDirection="column">
+    <Box display={permissionFlow ? 'none' : 'flex'} flexDirection="column">{flow && <FlowPanel key={flowVersion} flow={flow} active={!permissionFlow && !tooSmall} onChange={showFlow} clipboardReader={clipboardReader} />}</Box>
+    {permissionFlow && <FlowPanel key={permission?.toolCall.toolCallId} flow={permissionFlow} active={!tooSmall} onChange={() => { if (gate.current === permission) gate.resolve(false); }} />}
+  </Box> : undefined} />;
 }

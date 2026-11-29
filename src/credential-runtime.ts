@@ -108,16 +108,20 @@ export class CredentialRuntime {
     if(state.binary!==this.binary||state.binaryHash!==createHash('sha256').update(await readFile(this.binary)).digest('hex')||state.fingerprint!==await runtimeFingerprint())throw new Error('Runtime changed; rerun runtime setup and boundary verification');
     return state;
   }
-  async login(provider:'docker'|RuntimeProfile):Promise<void> {
+  async login(provider:'docker'|RuntimeProfile,signal?:AbortSignal):Promise<void> {
     if(provider==='claude')throw new Error('Claude requires its native /login flow in a configured isolated runtime.');
     if(!process.stdin.isTTY||!process.stdout.isTTY)throw new Error('Run native login yourself in an interactive terminal; authentication output is not captured');
     await assertNativeCredentialStore(this.env);
     const args=provider==='docker'?['login']:['secret','set','openai','--oauth'];
     // Native sign-in only: never import normal login files or extract tokens.
+    if(signal?.aborted)throw new Error('Native sign-in cancelled');
     await new Promise<void>((resolve,reject)=>{
       const child=spawn(this.binary,args,{env:this.env,stdio:'inherit',shell:false});
-      child.on('error',()=>reject(new Error('Native sandbox sign-in could not start')));
-      child.on('exit',code=>code===0?resolve():reject(new Error('Native sandbox sign-in did not finish')));
+      let failure:Error|undefined, timer:NodeJS.Timeout|undefined;
+      const abort=():void=>{child.kill('SIGTERM');timer=setTimeout(()=>child.kill('SIGKILL'),3000);timer.unref();};
+      child.on('error',()=>{failure=new Error('Native sandbox sign-in could not start');});
+      child.on('close',code=>{signal?.removeEventListener('abort',abort);if(timer)clearTimeout(timer);code===0&&!signal?.aborted&&!failure?resolve():reject(failure??new Error(signal?.aborted?'Native sign-in cancelled':'Native sandbox sign-in did not finish'));});
+      signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();
     });
   }
   async assertReady():Promise<CredentialRuntimeState> {

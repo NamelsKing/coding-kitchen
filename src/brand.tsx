@@ -3,7 +3,7 @@ import { Box, Text } from 'ink';
 
 export const colors: Record<string, string> = {
   '.': '#15191f', W: '#fff4de', S: '#c3bba9', H: '#e3d6bf', K: '#302a2a',
-  P: '#efb58e', L: '#ffd8af', B: '#cb805f', R: '#eb735d', D: '#a84439', G: '#ddb367',
+  P: '#db956e', L: '#f6bf96', B: '#ac6551', R: '#eb735d', D: '#a84439', G: '#ddb367',
 };
 const hat = [
   '.....WWWWWWW.....', '...WWWWWWWWWWW...', '..WWWWWWWWWWWWW..',
@@ -15,9 +15,9 @@ for (const [y, row] of ['KKKK', 'K...', 'K...', 'K...', 'KKKK'].entries())
   for (const [x, pixel] of [...row].entries()) if (pixel === 'K') hat[y + 4]![x + 6] = pixel;
 export const HAT_PIXELS = hat.map(row => row.join(''));
 export const CHEF_HEAD_PIXELS = [
-  '...WWWWWW...', '..WWWWWWWW..', '.WWWWWWWWWW.', '..WWWWWWWW..',
-  '..SSSSSSSS..', '..KPLLLLPK..', '..PLKLLKLP..', '..PPLBBLPP..',
-  '...BPLLPB...', '....BBBB....',
+  '..WWW.WWW...', '.WWWWWWWWWW.', '..WWWWWWWW..', '..SSSSSSSS..',
+  '..KPLLLLPK..', '.PPLKLLKLPP.', '.PPLLLLLLPP.', '..PPKRRKPP..',
+  '...PPLLPP...', '....BBBB....',
 ];
 export const CHEF_PIXELS = [
   ...HAT_PIXELS,

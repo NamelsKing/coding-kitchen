@@ -7,7 +7,7 @@ offers, tasks you are executing, and available work from other cooks. The right
 panel lists cooks and people waiting for admission.
 
 Use **Tab / ← →** to choose a panel and **↑ ↓** to select a row. Press **n** to
-write a task, **/** for a command, and **Esc** to return to navigation. Ordinary
+open the guided recipe form, **t** for quick text, **/** for an advanced command, and **Esc** to return to navigation. Ordinary
 letters never invoke shortcuts while you are typing.
 
 Paste with your terminal’s normal shortcut (**Cmd+V** on macOS, typically
@@ -15,7 +15,7 @@ Paste with your terminal’s normal shortcut (**Cmd+V** on macOS, typically
 Pasting opens the composer, preserves multiline text and inserts at the cursor;
 **Enter** submits only after you review it. Input is limited to 128 KiB encoded.
 Use terminal selection and its Copy command (**Cmd+C** on macOS) to copy text.
-**Ctrl+C exits the kitchen**; it is not the terminal Copy shortcut.
+**Ctrl+C exits from the dashboard**. In a guided form it copies the focused non-secret field; **Esc** returns to the dashboard. Terminal Copy remains available for selected text.
 
 Task tables show **3–10 rows each**, fitted to terminal height: 5 rows in a
 40-line terminal, 7 at 44 lines, and 10 from 50 lines. The Cooks window also fits
@@ -30,28 +30,38 @@ The minimum terminal is **76 columns × 36 rows**. Smaller windows show a resize
 hint. Local recipe history currently holds up to **256 records** per instance;
 that storage limit is separate from the on-screen windows.
 
-On an incoming offer, **a** accepts and **d** declines; **c** claims available
-work. Select a cook and press **Enter** to address your next task to them.
-`/to COOK_PREFIX` does the same; `/to auto` restores automatic selection.
+On an incoming offer, **Enter** opens **Recipe Actions**. Choose **Accept & cook**
+or **Decline**. The acceptance is tied to the offer you reviewed: changed offers
+require another review. Without a ready backend, acceptance opens setup instead.
+Select a cook and press **Enter** to start a request addressed to that identity.
 
-Press **s** for Settings: selected CLI, manual/automatic pickup, allowance
-disclosure, title visibility, source repository, allowance refresh, daily cook
-hours and requester recovery. CLI, pickup, allowance, hours and recovery persist locally; source/title/destination
-choices apply to the current session.
+**m** opens the main menu; **p** Projects; **b** Backend; **s** Settings;
+**i** Invite & kitchen; **n** New recipe. Choices support mouse clicks in compatible
+terminals, or arrows and Enter. Forms accept bounded pasted text and paths.
 
-Press **i** for Invite. The private invite is hidden by default: **c** copies it
-locally and **v** reveals/hides it. New peers still need admission. In Cooks,
-select a waiting cook and press **a**, or use `/admit KEY_PREFIX`.
-`/lock` closes setup. After
-locking, admissions/removals need a strict majority of **all** approved keys,
-including offline cooks. Any approved cook can propose a membership change.
+Settings controls the coding CLI, pickup, allowance disclosure, daily cook hours
+and requester recovery. Manual acceptance is the default. Projects holds local
+source registration and incoming permissions. A cook can allow an incoming project
+ID without cloning another checkout. Explicit member restrictions override shared
+kitchen permissions; manage them under **Cooks & membership → name → Incoming access**.
 
-Press **n** to type a question at the bottom. Coding recipes use a clean committed repository:
+The invite menu copies or temporarily reveals the private invite. The creator
+admits initial applicants by name/fingerprint. After **Lock kitchen**, membership
+changes require a strict majority of **all** approved keys, including offline
+members. Public keys synchronize over authenticated peer connections; no manual
+key entry is needed. Ballots and certified history survive leaving and rejoining
+the same kitchen. Local recipe trees retain their stable paths; archived records
+are kept under the private state directory's `kitchen-history` folder.
+
+## Advanced commands
+
+The guided app covers the ordinary workflow. These commands remain available for
+explicit local operations and existing integrations:
 
 ```text
-/repo /absolute/path/to/my-project
-/project parser
-/title Fix empty-input handling
+/use parser
+/to COOK_PREFIX
+/title Fix empty input
 Fix the parser when the input is empty. Add a regression test.
 ```
 

@@ -3,12 +3,13 @@ import React from 'react';
 import { parseArgs } from 'node:util';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { createInterface } from 'node:readline/promises';
 import { render } from 'ink';
 import { KitchenStore, type Settings } from './store.js';
 import { createInvite, decodeInvite, encodeInvite } from './membership.js';
 import { configuredHarness, KitchenSession } from './session.js';
 import { ProjectSources } from './project-sources.js';
+import { enterKitchen } from './kitchen-lifecycle.js';
+import { runInteractive } from './interactive-app.js';
 import { LiveDashboard, PermissionGate } from './ui.js';
 import { commandHandler } from './commands.js';
 import { terminalText } from './harness.js';
@@ -41,7 +42,7 @@ const HELP = `Coding Kitchen — private P2P tasks for your team's own coding CL
   --headless     Start without a TUI; permissions default to denied
   --help         Show help
 
-First use offers create/join. In the dashboard: /help. Manual pickup and private
+First use opens Create / Join in the app. Press m for its menu. Manual pickup and private
 allowance are defaults. One kitchen per state directory. No kitchen server is required.
 `;
 async function main(): Promise<void> {
@@ -120,26 +121,16 @@ async function main(): Promise<void> {
       const agent=flags.harness??'codex';if(!AGENT_IDS.includes(agent as AgentId))throw Error('Unknown harness');
       console.log(formatRequirements(await checkRequirements({agent:agent as AgentId,stateRoot,...(flags.sbx?{sbxPath:flags.sbx}:{})})));
     }
-    if (!saved && command === 'start') {
-      if (!process.stdin.isTTY) { console.log(HELP); return; }
-      const input = createInterface({ input: process.stdin, output: process.stdout });
-      try {
-        console.log('Welcome to Coding Kitchen. Create a kitchen or join your team.');
-        const choice = (await input.question('[c]reate / [j]oin: ')).trim().toLowerCase();
-        if (!['c', 'j', 'create', 'join'].includes(choice)) throw new Error('Choose create or join');
-        command = choice.startsWith('c') ? 'create' : 'join';
-        target = await input.question(command === 'create' ? 'Kitchen name: ' : 'Private invite: ');
-        cookName = await input.question('Your cook name: ');
-      } finally { input.close(); }
-    }
+    if (command === 'start' && !flags.headless && process.stdin.isTTY) { if (flags.harness && !AGENT_IDS.includes(flags.harness as AgentId)) throw new Error('Unknown harness'); await runInteractive(store, flags.harness as Settings['harness'] | undefined); return; }
+    if (!saved && command === 'start' && !process.stdin.isTTY) { console.log(HELP); return; }
     if (command === 'create' || command === 'join') {
       if (saved) throw new Error('This identity already has a kitchen. Use its existing invite or a separate --state directory.');
       if (!target || !cookName) throw new Error('Provide a kitchen name/invite and --name COOK');
       const harness = flags.harness ?? 'codex';
       if (!['codex', 'claude', 'cursor', 'pi'].includes(harness)) throw new Error('Unknown harness');
-      const invite = command === 'create' ? createInvite(store.identity, target, cookName) : decodeInvite(target);
-      saved = { version: 1, name: cookName, harness: harness as Settings['harness'], auto: false, discloseAllowance: false, invite, history: [], ballots: {}, frozen: false };
-      await store.saveSettings(saved);
+      saved = await enterKitchen(store, command, target, cookName);
+      if (flags.harness) { saved.harness = harness as Settings['harness']; await store.saveSettings(saved); }
+      const invite = saved.invite;
       console.log(`${command === 'create' ? 'Created' : 'Joined; waiting for admission to'} ${invite.genesis.body.name}.\nCook key: ${store.identity.key}`);
       if (command === 'create') console.log(`Private invite (treat as a team secret):\n${encodeInvite(invite)}`);
       console.log('Run coding-kitchen start on each cook. The creator admits new keys in the dashboard.'); return;

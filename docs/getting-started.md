@@ -17,30 +17,23 @@ npm install --global coding-kitchen
 coding-kitchen --help
 ```
 
-Create a kitchen, then start it:
+Run `coding-kitchen` to open the app. Choose **Create a kitchen** or **Join a
+kitchen**. In **Invite & kitchen**, copy the private invite; on the other computer,
+paste it into Join. The creator admits the applicant by name and public
+fingerprint. Keys and the signed roster synchronize automatically.
 
-```sh
-coding-kitchen create "Small Team" --name Alex --harness codex
-coding-kitchen runtime setup
-coding-kitchen runtime login docker
-coding-kitchen runtime setup
-coding-kitchen runtime login codex
-coding-kitchen runtime verify codex
-coding-kitchen runtime status
-coding-kitchen start
-```
+Chiefs can send work immediately. Cooks open **Backend** for requirements, isolated
+setup, native sign-in and verification. A custom `sbx` path can be entered under
+**Choose runtime executable**. The sign-in flow returns to the app afterwards.
 
-Share the printed **private invite** with your team. On another machine:
+Use **Projects** to add/clone a local source or allow an incoming project ID.
+**New recipe** guides you through task type, project, recipient and prompt.
+**Invite & kitchen → Lock kitchen** ends creator-only setup; later membership
+changes use the in-app majority-vote list. **Leave kitchen** returns to Create/Join
+without deleting local source, sign-in or history.
 
-```sh
-coding-kitchen join 'CK1.…' --name Sam --harness codex
-coding-kitchen start
-```
-
-On the creator's dashboard, open **Cooks**, select the waiting teammate and
-press **a** (or use `/admit COOK_KEY_PREFIX`). Each machine that accepts work
-also completes the runtime setup, native sign-in and verification above using
-its own account.
+The [README walkthrough](../README.md#your-first-kitchen) shows these screens.
+The commands below remain available for advanced or scripted local setup.
 
 Starting without a saved kitchen offers create/join interactively. The global
 installation puts `coding-kitchen` on PATH; `kitchen` is a compatible alias.

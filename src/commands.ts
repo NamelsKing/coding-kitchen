@@ -8,7 +8,7 @@ import { terminalText } from './harness.js';
 import type { PermissionGate } from './ui.js';
 import type { Screen } from './view.js';
 import { AUDIT_COMMANDS, type AuditMetadata } from './logging.js';
-import { editProjectRule, ProjectIdSchema } from './project-policy.js';
+import { setRequesterPermission, ProjectIdSchema } from './project-policy.js';
 import { ProjectSources } from './project-sources.js';
 import { recipeChanges } from './recipe-worktree.js';
 
@@ -52,18 +52,18 @@ export function commandHandler(session: KitchenSession, gate: PermissionGate, qu
       try { return { notice: `${result.project.id}: ${result.base}. Existing tasks keep their original base.` }; }
       finally { await result.release(); }
     }
-    if (command === '/projects') return { notice: engine.projectPolicy.rules.length ? engine.projectPolicy.rules.map(rule => `${rule.requester.slice(0, 8)}: code [${rule.projects.join(', ') || 'none'}], questions ${rule.questions ? 'on' : 'off'}, files ${rule.files ? 'on' : 'off'}`).join(' · ') : 'No incoming grants. /project allow KEY ID · /questions KEY on · /file-tasks KEY on. Membership alone never grants work.' };
+    if (command === '/projects') { const policy = engine.projectPolicy; return { notice: `Kitchen: code [${policy.kitchen?.projects.join(', ') || 'none'}], questions ${policy.kitchen?.questions ? 'on' : 'off'}, files ${policy.kitchen?.files ? 'on' : 'off'}. Member rules: ${policy.rules.length}; explicit denials: ${policy.denied?.length ?? 0}. Manage effective access in Projects.` }; }
     if (command === '/project') {
       if (args.length === 1 && !['allow', 'deny'].includes(args[0]!)) { projectId = ProjectIdSchema.parse(args[0]); return { projectId, notice: `Outgoing Code project: ${projectId}. This does not grant any cook access.` }; }
       if (args.length !== 3 || !['allow', 'deny'].includes(args[0] ?? '')) throw new Error('Use /project ID or /project allow|deny REQUESTER_KEY ID');
       const peer = cook(args[1]), id = ProjectIdSchema.parse(args[2]);
-      await session.setProjectPolicy(editProjectRule(engine.projectPolicy, peer, rule => { rule.projects = args[0] === 'allow' ? [...new Set([...rule.projects, id])] : rule.projects.filter(project => project !== id); }));
+      await session.updateProjectPolicy(current => setRequesterPermission(current, peer, 'code', args[0] === 'allow', id));
       return { notice: `${args[0] === 'allow' ? 'Allowed' : 'Revoked'} Code project ${id} for ${peer.slice(0, 8)}. Questions/Files keep separate permissions.` };
     }
     if (command === '/questions' || command === '/file-tasks') {
       if (args.length !== 2) throw new Error('Use /questions KEY on|off or /file-tasks KEY on|off');
       const peer = cook(args[0]), enabled = toggle(args[1]);
-      await session.setProjectPolicy(editProjectRule(engine.projectPolicy, peer, rule => { if (command === '/questions') rule.questions = enabled; else rule.files = enabled; }));
+      await session.updateProjectPolicy(current => setRequesterPermission(current, peer, command === '/questions' ? 'question' : 'files', enabled));
       return { notice: `${command === '/questions' ? 'Questions' : 'Files tasks'} ${enabled ? 'allowed' : 'revoked'} for ${peer.slice(0, 8)}.` };
     }
     if (command === '/logs') {

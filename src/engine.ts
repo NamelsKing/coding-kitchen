@@ -115,10 +115,11 @@ export class TaskEngine extends EventEmitter {
     this.policy = ProjectPolicySchema.parse(options.projectPolicy ?? denyAllProjects());
     this.worktime = new Worktime(store, options.dailyHours ?? null, options.now ?? Date.now, options.timeZone);
   }
+  get executionBusy(): boolean { return this.running.size > 0 || [...this.tasks.values()].some(task => task.worker === this.key && task.state === 'cooking'); }
   get key(): PeerKey { return this.network.identity.key; }
   private now(): number { return this.options.now ? this.options.now() : performance.now(); }
   get projectPolicy(): ProjectPolicy { return structuredClone(this.policy); }
-  private permits(task: Pick<Task, 'requester' | 'kind' | 'projectId'>): boolean { return projectAllowed(this.policy, task.requester, task.kind, task.projectId); }
+  private permits(task: Pick<Task, 'requester' | 'kind' | 'projectId'>): boolean { return this.network.membership.has(task.requester) && projectAllowed(this.policy, task.requester, task.kind, task.projectId); }
   async setProjectPolicy(policy: ProjectPolicy): Promise<void> {
     if (this.closing) throw new Error('Kitchen engine is closing');
     this.policy = ProjectPolicySchema.parse(policy);
@@ -231,6 +232,7 @@ export class TaskEngine extends EventEmitter {
   }
   async setAuto(enabled: boolean): Promise<void> {
     if (this.closing) throw new Error('Kitchen engine is closing');
+    if (enabled && this.harness.executionReady === false) throw new Error('Set up and verify a backend before enabling automatic pickup. Open Backend in the app.');
     this.auto = enabled; await this.announce(); await this.pickNext();
   }
   async setHours(hours: number | null): Promise<void> {
@@ -747,11 +749,15 @@ export class TaskEngine extends EventEmitter {
     if (!status || this.tasks.has(status.taskId)) throw new Error('Recipe is not available');
     await this.network.send(status.requester, { type: 'task.claim', taskId: status.taskId, attempt: status.attempt });
   }
-  async accept(id: string): Promise<void> {
+  async accept(id: string, expected?: { record: Task; baseCommit: string | undefined; stage: number | undefined; attempt: string; requester: string; kind: Task['kind']; projectId: string | undefined; title: string; timeoutMs: number; createdAt: string }): Promise<void> {
     if (this.ledgerPending) { await this.worktime.checkpoint(); this.ledgerPending = false; }
     if (this.closing) throw new Error('Kitchen engine is closing');
     const task = this.tasks.get(id);
     if (!task || task.worker !== this.key || task.state !== 'offered' || this.running.size || [...this.tasks.values()].some(t => t.worker === this.key && t.state === 'cooking')) throw new Error('No available offered recipe, or this cook is busy');
+    if (expected) {
+      const { record, ...fields } = expected;
+      if (task !== record || (Object.keys(fields) as (keyof typeof fields)[]).some(field => task[field] !== fields[field])) throw new Error('This offer changed. Reopen Recipe Actions and review the current offer before accepting.');
+    }
     if (!this.permits(task)) { await this.denyTask(task); throw new Error('Local cook project policy does not permit this task'); }
     if (this.harness.executionReady === false) throw new Error(this.harness.executionNote ?? 'Execution disabled: OS isolation and cook project policy are required');
     if (!this.worktime.snapshot().available) throw new Error('Daily cook-hour budget is exhausted');

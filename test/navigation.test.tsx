@@ -21,7 +21,7 @@ async function until(check: () => boolean, diagnostic: () => unknown): Promise<v
 }
 async function uiSession(): Promise<KitchenSession> {
   const fake = new EventEmitter() as any;
-  fake.engine = { tasks: new Map(), statuses: new Map(), cooks: new Map(), auto: false, discloseAllowance: false, harness: { id: 'codex' }, allowance: unknownAllowance() };
+  fake.engine = { tasks: new Map(), statuses: new Map(), cooks: new Map(), auto: false, discloseAllowance: false, harness: { id: 'codex' }, worktime: { limitHours: null, snapshot: () => ({ usedMs: 0, limitHours: null, remainingMs: null }) }, allowance: unknownAllowance() };
   fake.store = { identity: { key: 'a'.repeat(64) } }; fake.settings = { name: 'Mia' };
   const identity = (await import('../src/identity.js')).newIdentity();
   const invite = createInvite(identity, 'Test Kitchen', 'Mia');
@@ -116,7 +116,7 @@ test('real Ink input can navigate, type shortcut letters and submit the intact p
     await until(() => frame().includes('CODING KITCHEN'), frame);
     app.stdin.write('s'); await until(() => frame().includes('SETTINGS'), frame);
     app.stdin.write('\x1b'); await until(() => frame().includes('OUTGOING'), frame);
-    app.stdin.write('n'); await until(() => frame().includes('COMPOSER'), frame);
+    app.stdin.write('t'); await until(() => frame().includes('COMPOSER'), frame);
     let typed = '';
     for (const letter of 'sausage') { app.stdin.write(letter); typed += letter; await until(() => frame().includes(`chef ❯ ${typed}`), frame); }
     assert.ok(app.lastFrame()!.includes('sausage')); assert.equal(commands.length, 0);
@@ -135,7 +135,7 @@ test('real Ink bracketed paste preserves multiline Unicode without interpreting 
     assert.deepEqual(commands, []); assert.ok(!frame().includes('[200~')); assert.ok(!frame().includes('SETTINGS'));
     app.stdin.write('\r'); await until(() => commands.length === 1, () => JSON.stringify(commands));
     assert.deepEqual(commands, ['s\n/quit\t🍳\nend']);
-    app.stdin.write('n'); await until(() => frame().includes('COMPOSER'), frame);
+    app.stdin.write('t'); await until(() => frame().includes('COMPOSER'), frame);
     app.stdin.write('keep'); await until(() => frame().includes('chef ❯ keep'), frame);
     app.stdin.write(`\x1b[200~${'x'.repeat(140_000)}\x1b[201~`);
     await until(() => frame().includes('128 KiB'), frame);
@@ -161,7 +161,7 @@ test('Ctrl+V reads only on request, inserts at cursor and discards stale clipboa
     await until(() => frame().includes('linec'), frame);
     app.stdin.write('\r'); await until(() => commands.length === 1, () => JSON.stringify(commands));
     assert.equal(commands[0], 'a🍳b\nlinec');
-    app.stdin.write('n'); await until(() => frame().includes('COMPOSER'), frame);
+    app.stdin.write('t'); await until(() => frame().includes('COMPOSER'), frame);
     delayed = true; app.stdin.write('\x16'); await until(() => reads === 3, () => String(reads));
     app.stdin.write('safe'); await until(() => frame().includes('chef ❯ safe'), frame);
     resolveRead('STALE'); await new Promise(resolve => setImmediate(resolve)); await new Promise(resolve => setImmediate(resolve));

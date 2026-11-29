@@ -132,7 +132,7 @@ test('local commands persist exact requester grants and outgoing project choice;
   try {
     assert.equal(session.engine.projectPolicy.rules.length, 0);
     const command = commandHandler(session, new PermissionGate(), () => {});
-    assert((await command('/projects')).notice!.includes('No incoming grants'));
+    assert((await command('/projects')).notice!.includes('Member rules: 0; explicit denials: 0'));
     await command(`/project allow ${peer.key} alpha`); await command(`/questions ${peer.key} on`);
     assert.deepEqual((await store.settings())!.projectPolicy!.rules, [{ requester: peer.key, projects: ['alpha'], questions: true, files: false }]);
     const snapshot = session.engine.projectPolicy; snapshot.rules[0]!.files = true;

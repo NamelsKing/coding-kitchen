@@ -66,7 +66,7 @@ export function sessionView(session: KitchenSession, notice = '', repository: st
     harness: engine.harness.id, auto: engine.auto, discloseAllowance: engine.discloseAllowance,
     dailyHours: engine.worktime?.limitHours ?? null, hours: budget ? `${(budget.usedMs / 3_600_000).toFixed(1)} h used · ${budget.limitHours === null ? 'unlimited' : `${budget.limitHours} h/day`}` : 'Unlimited',
     autoReassign: engine.autoReassign ?? false, executionReady: engine.harness.executionReady !== false, taskMode,
-    projectPolicySummary: engine.projectPolicy?.rules.length ? `${engine.projectPolicy.rules.length} requester rules` : 'Deny all · no grants',
+    projectPolicySummary: engine.projectPolicy?.kitchen ? 'Kitchen scopes · Projects to configure' : engine.projectPolicy?.rules.length ? `${engine.projectPolicy.rules.length} requester rules` : 'Deny all · no grants',
     quota: allowance == null ? 'allowance unknown' : `${allowance}% left · ${engine.discloseAllowance ? 'shared' : 'private'}`,
     cooks: session.membership.state.members.map(cook => {
       const peer = engine.cooks.get(cook.key), online = session.network.isConnected(cook.key) && peer && Date.now() - peer.received < 90_000;
@@ -77,7 +77,7 @@ export function sessionView(session: KitchenSession, notice = '', repository: st
         allowance: [quotaText, hoursText].filter(Boolean).join(' · ') || 'private' };
     }).concat([...session.joining].filter(([key]) => !session.membership.has(key)).map(([key, name]) => ({ key, name: terminalText(name), status: 'awaiting admission', allowance: 'not connected', pending: true }))),
     recipes, proposals: [...session.proposals].map(([id, p]) => ({ id, summary: p.proposal.body.action.type, votes: p.votes.length })),
-    notice: notice || (engine.harness.executionReady === false ? engine.harness.executionNote ?? 'Execution disabled: verify the runtime, sign in separately and configure cook project policy.' : ''), repository: repository ? basename(repository) : null, selected, permission: null,
+    notice: notice || (engine.harness.executionReady === false ? 'Chief ready · Send work now. To cook tasks, open [b] Backend for setup.' : ''), repository: repository ? basename(repository) : null, selected, permission: null,
     // Default view snapshots are safe to capture. Fetch the private invite only for an explicit local reveal/copy.
     inviteCode: '', titleShared,
   };

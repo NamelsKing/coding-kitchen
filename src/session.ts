@@ -25,6 +25,10 @@ export class KitchenSession extends EventEmitter {
   private durableMembershipEpoch: number;
   private voteWork = Promise.resolve();
   private closing = false;
+  private lifecycle = new AbortController();
+  private backendConfiguring = false;
+  private backendChanges = Promise.resolve();
+  get signal(): AbortSignal { return this.lifecycle.signal; }
   private starting?: Promise<void>;
   private stopping?: Promise<void>;
   private membershipWork = new Set<Promise<void>>();
@@ -174,14 +178,36 @@ export class KitchenSession extends EventEmitter {
     }
     this.emit('change');
   }
-  async setHarness(id: Settings['harness']): Promise<void> {
-    if ([...this.engine.tasks.values()].some(task => task.worker === this.store.identity.key && ['offered', 'cooking'].includes(task.state))) throw new Error('Finish or decline current work before switching harness');
-    this.engine.harness = await configuredHarness(id, this.store, this.settings.execution); this.settings.harness = id; await this.persist(); await this.engine.refreshAllowance();
+  private backendChange(action: () => Promise<void>): Promise<void> {
+    return this.store.operation(() => {
+      const work = this.backendChanges.then(async () => { if (this.closing) throw new Error('Kitchen session is closing'); await action(); });
+      this.backendChanges = work.catch(() => {}); return work;
+    });
   }
-  setProjectPolicy(policy: ProjectPolicy): Promise<void> {
-    const value = ProjectPolicySchema.parse(policy);
-    // Commit the local choice before installing it; an I/O failure cannot silently grant work.
+  setHarness(id: Settings['harness']): Promise<void> {
+    return this.backendChange(async () => {
+      if (this.engine.executionBusy || [...this.engine.tasks.values()].some(task => task.worker === this.store.identity.key && task.state === 'offered')) throw new Error('Finish or decline current work before switching harness');
+      await this.configureBackendNow(async () => { this.settings.harness = id; await this.persist(); });
+    });
+  }
+  configureBackend(action: (signal: AbortSignal) => Promise<void>): Promise<void> {
+    return this.backendChange(() => this.configureBackendNow(action));
+  }
+  private async configureBackendNow(action: (signal: AbortSignal) => Promise<void>): Promise<void> {
+    if (this.closing || this.engine.executionBusy) throw new Error('Wait for running work and its sandbox cleanup before backend setup');
+    this.backendConfiguring = true;
+    this.engine.harness = { id: this.settings.harness, executionReady: false, executionNote: 'Backend setup in progress; incoming execution is paused.', allowance: async () => unknownAllowance('Backend setup in progress'), run: async () => { throw new Error('Backend setup in progress'); } };
+    try { await this.engine.announce(); this.emit('change'); await action(this.signal); }
+    finally {
+      try { if (!this.closing) { this.engine.harness = await configuredHarness(this.settings.harness, this.store, this.settings.execution); await this.engine.refreshAllowance(); this.emit('change'); } }
+      finally { this.backendConfiguring = false; }
+    }
+  }
+  setProjectPolicy(policy: ProjectPolicy): Promise<void> { const value = ProjectPolicySchema.parse(policy); return this.updateProjectPolicy(() => value); }
+  updateProjectPolicy(update: (current: ProjectPolicy) => ProjectPolicy): Promise<void> {
+    // Derive and persist each local edit inside the same queue, so concurrent edits cannot undo a revocation.
     const next = this.persistence.then(async () => {
+      const value = ProjectPolicySchema.parse(update(this.engine.projectPolicy));
       const saved = { ...this.settings, projectPolicy: value };
       await this.store.saveSettings(saved);
       this.durableMembershipEpoch = Math.max(this.durableMembershipEpoch, saved.history.length);
@@ -191,7 +217,7 @@ export class KitchenSession extends EventEmitter {
   }
   stop(): Promise<void> {
     if (this.stopping) return this.stopping;
-    this.closing = true; this.store.quiesce(); this.engine.quiesce();
+    this.closing = true; this.lifecycle.abort(); this.store.quiesce(); this.engine.quiesce();
     return this.stopping = this.stopSession();
   }
   private async stopSession(): Promise<void> {
