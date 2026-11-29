@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { randomUUID, randomInt, createHash } from 'node:crypto';
+import { PEER_CHUNK_BYTES } from './framing.js';
 import { mkdir, readFile, writeFile, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -45,18 +46,32 @@ export class TaskEngine extends EventEmitter {
   private transfers = new Map<string, Transfer>();
   private heartbeat?: NodeJS.Timeout; private quotaTimer?: NodeJS.Timeout;
   private serial = Promise.resolve(); private closing = false;
+  private stopping?: Promise<void>;
+  private checkingHealth?: Promise<void>;
+  private refreshingAllowance?: Promise<void>;
+  private reconnecting?: Promise<void>;
+  private disconnecting = new Map<PeerKey, Promise<void>>();
   private savedRecords = new Map<string, string>();
   private auditRecords = new Map<string, string>();
   private policy: ProjectPolicy;
   private watches = new Map<string, { attempt: string; peer: string; pending?: string; misses: number }>();
   private delivering = new Set<string>();
   private inbound = new Map<string, { attempt: string; digest: string }>();
-  private privateListener = (event: { from: PeerKey; message: unknown }): void => {
-    this.serial = this.serial.then(() => this.receive(event.from, event.message)).catch(error => this.notice((error as Error).message));
+  private privateListener = (event: { from: PeerKey; message: unknown }): Promise<void> => {
+    if (this.closing) return Promise.resolve();
+    return this.serial = this.serial.then(() => this.receive(event.from, event.message)).catch(error => this.notice((error as Error).message));
   };
-  private controlListener = (event: { from: PeerKey; message: PublicControl }): void => this.control(event.from, event.message);
-  private disconnectedListener = (key: PeerKey): void => { void this.disconnected(key).catch(error => this.notice(error.message)); };
-  private connectedListener = (): void => { this.serial = this.serial.then(async () => { await this.announce(); await this.resumeInputs(); await this.retryDeliveries(); }).catch(error => this.notice(error.message)); };
+  private controlListener = (event: { from: PeerKey; message: PublicControl }): void => { if (!this.closing) this.control(event.from, event.message); };
+  private disconnectedListener = (key: PeerKey): void => {
+    if (this.closing || this.disconnecting.has(key) || !this.network.membership.has(key) && !this.cooks.has(key) && ![...this.tasks.values()].some(task => task.worker === key || task.requester === key)) return;
+    const work = this.disconnected(key).catch(error => this.notice(error.message)).finally(() => this.disconnecting.delete(key));
+    this.disconnecting.set(key, work.then(() => {}));
+  };
+  private connectedListener = (peer?: { approved: boolean }): void => {
+    if (this.closing || this.reconnecting || peer?.approved === false) return;
+    this.serial = this.serial.then(async () => { await this.announce(); await this.resumeInputs(); await this.retryDeliveries(); }).catch(error => this.notice(error.message));
+    this.reconnecting = this.serial.finally(() => { delete this.reconnecting; });
+  };
   constructor(readonly network: TaskNetwork, readonly store: KitchenStore, public harness: Harness, private options: EngineOptions = {}) {
     super(); this.auto = options.auto ?? false; this.discloseAllowance = options.discloseAllowance ?? false;
     this.autoReassign = options.autoReassign ?? false;
@@ -110,24 +125,33 @@ export class TaskEngine extends EventEmitter {
     const path = join(this.store.root, 'recipes', task.id, task.attempt); await privateDirectory(path); return path;
   }
   async start(): Promise<void> {
+    if (this.closing) throw new Error('Kitchen engine is closing');
     await this.worktime.load();
+    if (this.closing) throw new Error('Kitchen engine is closing');
     const saved = await this.store.read('recipes.json');
     const records = saved ? z.object({ version: z.literal(1), recipes: z.array(z.object({ id: z.string().uuid() }).passthrough()).max(256) }).parse(saved).recipes : [];
     for (const record of records) {
       const task = TaskSchema.parse(await this.store.read(`recipe-${record.id}.json`));
+      if (this.closing) throw new Error('Kitchen engine is closing');
       if (task.id !== record.id) throw new Error('Recipe index does not match its record');
       if (['cooking', 'offered'].includes(task.state)) { task.state = 'interrupted'; task.note = 'Process restarted; resume in a fresh attempt.'; }
       this.tasks.set(task.id, task);
       if (task.requester === this.key && task.recipeWorktree && task.application?.state === 'pending') await this.applyResult(task);
     }
     await this.persist();
+    if (this.closing) throw new Error('Kitchen engine is closing');
     this.network.on('private', this.privateListener); this.network.on('control', this.controlListener);
     this.network.on('disconnected', this.disconnectedListener); this.network.on('connected', this.connectedListener);
-    this.heartbeat = setInterval(() => { this.serial = this.serial.then(() => this.tick()).catch(error => this.notice(error.message)); }, this.options.heartbeatMs ?? 30_000); this.heartbeat.unref();
-    this.quotaTimer = setInterval(() => { void this.refreshAllowance(); }, this.options.allowanceMs ?? 180_000); this.quotaTimer.unref();
-    void this.refreshAllowance(); await this.announce();
+    this.heartbeat = setInterval(() => { void this.checkHealth().catch(error => this.notice(error.message)); }, this.options.heartbeatMs ?? 30_000); this.heartbeat.unref();
+    this.quotaTimer = setInterval(() => { void this.refreshAllowance().catch(error => this.notice(error.message)); }, this.options.allowanceMs ?? 180_000); this.quotaTimer.unref();
+    void this.refreshAllowance().catch(error => this.notice(error.message)); await this.announce();
   }
-  async refreshAllowance(): Promise<void> {
+  refreshAllowance(): Promise<void> {
+    if (this.closing) return Promise.resolve();
+    if (this.refreshingAllowance) return this.refreshingAllowance;
+    return this.refreshingAllowance = this.readAllowance().finally(() => { delete this.refreshingAllowance; });
+  }
+  private async readAllowance(): Promise<void> {
     try { this.allowance = await this.harness.allowance(); } catch { this.allowance = unknownAllowance('Allowance reader failed.'); }
     if (!this.closing) { await this.announce(); this.changed(); }
   }
@@ -172,7 +196,11 @@ export class TaskEngine extends EventEmitter {
     this.changed();
   }
   checkHealth(): Promise<void> {
-    const next = this.serial.then(() => this.tick()); this.serial = next.catch(error => this.notice(error.message)); return next;
+    if (this.closing) return Promise.resolve();
+    if (this.checkingHealth) return this.checkingHealth;
+    const next = this.serial.then(() => this.tick());
+    this.serial = next.catch(error => this.notice(error.message));
+    return this.checkingHealth = next.finally(() => { delete this.checkingHealth; });
   }
   private async tick(): Promise<void> {
     if (this.closing) return;
@@ -691,10 +719,10 @@ export class TaskEngine extends EventEmitter {
       if (task.worker === this.key && !this.permits(task)) throw new Error('Cook project policy revoked transfer');
       await this.network.send(to, { type: 'transfer.start', ...this.envelope(task), id, kind, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') });
       let index = 0;
-      for (let offset = 0; offset < bytes.length; offset += 16_384) {
+      for (let offset = 0; offset < bytes.length; offset += PEER_CHUNK_BYTES) {
         if (this.closing) throw new Error('Kitchen is closing');
         if (task.worker === this.key && !this.permits(task)) throw new Error('Cook project policy revoked transfer');
-        await this.network.send(to, { type: 'transfer.chunk', id, index: index++, data: bytes.subarray(offset, offset + 16_384).toString('base64') });
+        await this.network.send(to, { type: 'transfer.chunk', id, index: index++, data: bytes.subarray(offset, offset + PEER_CHUNK_BYTES).toString('base64') });
       }
       await this.network.send(to, { type: 'transfer.end', id });
       this.store.logs.record('transfer.finished', metadata);
@@ -716,11 +744,12 @@ export class TaskEngine extends EventEmitter {
     if (!transfer || transfer.from !== from) throw new Error('Unknown private transfer');
     const task = this.validTask(transfer.task, transfer.attempt, from, true);
     if (message.type === 'transfer.chunk') {
-      const bytes = Buffer.from(message.data, 'base64'); transfer.received += bytes.length;
-      if (message.index !== transfer.index++ || bytes.toString('base64') !== message.data || !bytes.length || transfer.received > transfer.size) {
+      const bytes = Buffer.from(message.data, 'base64');
+      const expected = Math.min(PEER_CHUNK_BYTES, transfer.size - transfer.received);
+      if (message.index !== transfer.index++ || bytes.toString('base64') !== message.data || expected <= 0 || bytes.length !== expected) {
         clearTimeout(transfer.timer); this.transfers.delete(message.id); throw new Error('Invalid private transfer chunk');
       }
-      transfer.chunks.push(bytes); return;
+      transfer.received += bytes.length; transfer.chunks.push(bytes); return;
     }
     clearTimeout(transfer.timer); this.transfers.delete(message.id);
     const bytes = Buffer.concat(transfer.chunks);
@@ -749,13 +778,21 @@ export class TaskEngine extends EventEmitter {
     if (!this.network.membership.has(key) || !this.network.membership.has(this.key)) await this.membershipChanged();
     this.changed();
   }
-  async stop(): Promise<void> {
+  stop(): Promise<void> {
+    if (this.stopping) return this.stopping;
+    this.quiesce();
+    return this.stopping = this.stopEngine();
+  }
+  quiesce(): void {
     this.closing = true; clearInterval(this.heartbeat); clearInterval(this.quotaTimer);
     this.network.off('private', this.privateListener); this.network.off('control', this.controlListener);
     this.network.off('disconnected', this.disconnectedListener); this.network.off('connected', this.connectedListener);
-    for (const transfer of this.transfers.values()) clearTimeout(transfer.timer); this.transfers.clear();
     for (const run of this.running.values()) run.controller.abort();
+  }
+  private async stopEngine(): Promise<void> {
+    for (const transfer of this.transfers.values()) clearTimeout(transfer.timer); this.transfers.clear();
     await Promise.allSettled([...this.running.values()].map(run => run.completion)); await this.serial;
+    await Promise.allSettled(this.disconnecting.values());
     for (const task of this.tasks.values()) if (['cooking', 'offered'].includes(task.state)) task.state = 'interrupted';
     await this.persist();
   }

@@ -79,3 +79,18 @@ test('a locked majority can remove the creator; forged signatures and certified 
   assert.throws(() => m.importHistory([...before, alternative]), /Conflicting/); assert.equal(m.frozen, true);
   assert.throws(() => m.importHistory(m.history), /frozen/);
 });
+
+test('incremental commits reject invalid changes atomically and retain independent certificate data', async () => {
+  const owner = newIdentity(), cook = newIdentity(), membership = new Membership(createInvite(owner, 'Commit checks', 'Owner'));
+  const proposal = membership.propose(owner, { type: 'admit', member: { key: cook.key, name: 'Cook' } });
+  const vote = await membership.vote(owner, proposal, true, persist), certificate = membership.certify(proposal, [vote]);
+  const before = membership.state;
+  assert.throws(() => membership.commit({ ...certificate, votes: [{ ...vote, signature: '0'.repeat(128) }] }), /signature/);
+  assert.deepEqual(membership.state, before); assert.deepEqual(membership.history, []);
+  membership.commit(certificate); const saved = membership.history;
+  certificate.proposal.body.action = { type: 'lock' };
+  assert.deepEqual(membership.history, saved);
+  assert.deepEqual(new Membership(membership.invite, saved).state, membership.state);
+  assert.throws(() => membership.commit(saved[0]!), /Stale/);
+  membership.frozen = true; assert.throws(() => membership.commit(saved[0]!), /frozen/);
+});

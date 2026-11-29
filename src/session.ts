@@ -19,6 +19,10 @@ export class KitchenSession extends EventEmitter {
   readonly proposals = new Map<string, { proposal: Proposal; votes: Vote[] }>();
   private serial = Promise.resolve();
   private persistence = Promise.resolve();
+  private closing = false;
+  private starting?: Promise<void>;
+  private stopping?: Promise<void>;
+  private membershipWork = new Set<Promise<void>>();
   constructor(readonly store: KitchenStore, readonly settings: Settings, harness: Harness, options: { network?: NetworkOptions; engine?: EngineOptions } = {}) {
     super();
     store.logs.on('warning', message => this.emit('notice', message));
@@ -32,10 +36,16 @@ export class KitchenSession extends EventEmitter {
     this.network.on('disconnected', key => store.logs.record('peer.disconnected', { peer: key }));
     this.engine.on('notice', text => this.emit('notice', text)); this.engine.on('change', () => this.emit('change'));
     this.network.on('control', ({ from, message }: { from: string; message: PublicControl }) => {
-      this.serial = this.serial.then(() => this.governance(from, message)).catch(error => { store.logs.record('network.rejected', { peer: from }); this.emit('notice', error.message); });
+      if (this.closing) return Promise.resolve();
+      return this.serial = this.serial.then(() => this.governance(from, message)).catch(error => { store.logs.record('network.rejected', { peer: from }); this.emit('notice', error.message); });
     });
-    this.network.on('membership', () => { this.prune(); this.emit('change'); void this.engine.membershipChanged().then(() => this.engine.announce()).catch(error => this.emit('notice', error.message)); });
-    this.network.on('connected', () => { if (!this.membership.has(this.store.identity.key)) void this.network.requestAdmission(settings.name).catch(error => this.emit('notice', error.message)); });
+    this.network.on('membership', () => {
+      if (this.closing) return;
+      this.prune(); this.emit('change');
+      const work = this.engine.membershipChanged().then(() => this.engine.announce()).catch(error => this.emit('notice', error.message)).then(() => {});
+      this.membershipWork.add(work); void work.finally(() => this.membershipWork.delete(work));
+    });
+    this.network.on('connected', () => { if (!this.closing && !this.membership.has(this.store.identity.key)) void this.network.requestAdmission(settings.name).catch(error => this.emit('notice', error.message)); });
   }
   private savedSettings = '';
   private savedMembership = '';
@@ -60,16 +70,21 @@ export class KitchenSession extends EventEmitter {
     for (const key of this.joining.keys()) if (this.membership.has(key)) this.joining.delete(key);
   }
   private saveProposals(): Promise<void> { return this.store.save('proposals.json', [...this.proposals.values()]); }
-  async start(): Promise<void> {
+  start(): Promise<void> {
+    if (this.closing) return Promise.reject(new Error('Kitchen session is closing'));
+    return this.starting ??= this.startSession();
+  }
+  private async startSession(): Promise<void> {
     this.store.logs.record('session.starting', { harness: this.settings.harness });
     const saved = await this.store.read('proposals.json');
+    if (this.closing) throw new Error('Kitchen session is closing');
     if (saved) for (const pending of z.array(Pending).max(32).parse(saved)) {
       try {
         const proposal = this.membership.checkProposal(pending.proposal);
         pending.votes.forEach(vote => this.membership.checkVote(proposal, vote)); this.proposals.set(digest(proposal), pending);
       } catch { /* Historical/stale proposals do not override verified membership. */ }
     }
-    try { await this.engine.start(); await this.network.start(); this.store.logs.record('session.started'); }
+    try { await this.engine.start(); if (this.closing) throw new Error('Kitchen session is closing'); await this.network.start(); if (this.closing) throw new Error('Kitchen session is closing'); this.store.logs.record('session.started'); }
     catch (error) { this.store.logs.record('session.failed'); throw error; }
   }
   async propose(action: MembershipAction): Promise<string> {
@@ -86,6 +101,7 @@ export class KitchenSession extends EventEmitter {
     await this.network.broadcast({ type: 'governance.vote', proposal: pending.proposal, vote }); await this.recordVote(pending.proposal, vote);
   }
   private async governance(from: string, message: PublicControl): Promise<void> {
+    if (this.closing) return;
     if (message.type === 'governance.suggest' && this.joining.size < 128) { this.joining.set(message.key, message.name); this.emit('change'); }
     if (message.type === 'governance.proposal') {
       const proposal = this.membership.checkProposal(message.proposal);
@@ -125,10 +141,22 @@ export class KitchenSession extends EventEmitter {
     });
     this.persistence = next.catch(() => {}); return next;
   }
-  async stop(): Promise<void> {
+  stop(): Promise<void> {
+    if (this.stopping) return this.stopping;
+    this.closing = true; this.engine.quiesce();
+    return this.stopping = this.stopSession();
+  }
+  private async stopSession(): Promise<void> {
     this.store.logs.record('session.stopping');
-    try { await this.engine.stop(); await this.serial; await this.persist(); await this.network.stop(); this.store.logs.record('session.stopped'); }
-    finally { await this.store.close(); }
+    try {
+      let networkError: unknown;
+      try { await this.network.stop(); } catch (error) { networkError = error; }
+      await this.starting?.catch(() => {});
+      await Promise.allSettled(this.membershipWork);
+      await this.engine.stop(); await this.serial; await this.persist();
+      this.store.logs.record('session.stopped');
+      if (networkError) throw networkError;
+    } finally { await this.store.close(); }
   }
 }
 

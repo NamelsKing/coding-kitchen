@@ -2,7 +2,7 @@ import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import Hyperswarm, { type NoiseSocket } from 'hyperswarm';
 import { z } from 'zod';
-import { FrameChannel } from './framing.js';
+import { FrameChannel, PEER_CHUNK_BYTES } from './framing.js';
 import { keyBytes, type Identity, type PeerKey } from './identity.js';
 import { HistorySchema, kitchenTopic, Membership, ProposalSchema, VoteSchema } from './membership.js';
 
@@ -32,6 +32,9 @@ export const PublicControlSchema = z.discriminatedUnion('type', [
 export type PublicControl = z.infer<typeof PublicControlSchema>;
 export const WIRE_VERSION = 4;
 const Hello = z.object({ type: z.literal('hello'), version: z.literal(WIRE_VERSION), kitchenId: Key, proof: Key }).strict();
+const MAX_RECEIVE_QUEUE_BYTES = 2 * 1024 * 1024;
+const RECEIVE_HIGH_WATER = 512 * 1024;
+const RECEIVE_LOW_WATER = 128 * 1024;
 const MAX_HISTORY_BYTES = 4 * 1024 * 1024;
 const HistoryStart = z.object({ type: z.literal('membership.start'), size: z.number().int().min(2).max(MAX_HISTORY_BYTES), hash: Key }).strict();
 const HistoryChunk = z.object({ type: z.literal('membership.chunk'), index: z.number().int().nonnegative(), data: z.string().max(24_000).regex(/^[A-Za-z0-9+/]*={0,2}$/) }).strict();
@@ -41,7 +44,7 @@ const PRIVATE_TYPES = new Set(['recipe.close', 'task.offer', 'task.claim', 'task
 interface PeerConnection {
   key: PeerKey; channel: FrameChannel; hello: boolean; authorized: boolean; receivedJoin: boolean; sentJoin: boolean;
   incomingHistory?: { size: number; hash: string; chunks: Buffer[]; received: number; index: number };
-  sendingHistory?: Promise<void>; historyDirty: boolean;
+  sendingHistory?: Promise<void>; historyDirty: boolean; closed: boolean; processing: Promise<void>; connectedEmitted: boolean;
 }
 export interface NetworkOptions { dht?: unknown; bootstrap?: { host: string; port: number }[]; maxPeers?: number }
 
@@ -50,6 +53,8 @@ export class KitchenNetwork extends EventEmitter {
   private connections = new Map<PeerKey, PeerConnection>();
   private directPeers = new Set<PeerKey>();
   private stopped = false;
+  private starting?: Promise<void>;
+  private stopping?: Promise<void>;
   constructor(readonly identity: Identity, readonly membership: Membership, options: NetworkOptions = {}, private persistMembership: () => Promise<void> = async () => {}) {
     super();
     this.swarm = new Hyperswarm({ keyPair: identity, maxPeers: options.maxPeers ?? 32,
@@ -57,12 +62,22 @@ export class KitchenNetwork extends EventEmitter {
     this.swarm.on('connection', (socket: NoiseSocket) => this.attach(socket));
     this.swarm.on('error', (error: Error) => this.emit('warning', error));
   }
-  async start(): Promise<void> {
-    if (this.stopped) throw new Error('Kitchen network is closed');
-    await this.swarm.listen();
+  start(): Promise<void> {
+    if (this.stopped) return Promise.reject(new Error('Kitchen network is closed'));
+    return this.starting ??= this.startNetwork();
+  }
+  private async startNetwork(): Promise<void> {
+    void this.swarm.listen().catch(error => { if (!this.stopped) this.emit('warning', error); });
     if (this.identity.key !== this.membership.invite.genesis.body.creator.key) this.swarm.joinPeer(keyBytes(this.membership.invite.genesis.body.creator.key));
     this.connectRoster();
-    await this.swarm.join(kitchenTopic(this.membership.invite), { server: true, client: true }).flushed();
+    const discovery = this.swarm.join(kitchenTopic(this.membership.invite), { server: true, client: true });
+    void discovery.flushed().catch(error => { if (!this.stopped) this.emit('warning', error); });
+  }
+  private async dispatch(type: 'private' | 'control', event: unknown): Promise<void> {
+    for (const listener of this.rawListeners(type)) {
+      if (this.stopped) break;
+      await listener.call(this, event);
+    }
   }
   private proof(socket: NoiseSocket, sender: Buffer): string {
     return createHmac('sha256', Buffer.from(this.membership.invite.discoverySecret, 'hex'))
@@ -73,39 +88,50 @@ export class KitchenNetwork extends EventEmitter {
     const key = socket.remotePublicKey.toString('hex');
     if (this.connections.has(key) || (!this.membership.has(key) && [...this.connections.values()].filter(peer => !this.membership.has(peer.key)).length >= 4)) { socket.destroy(); return; }
     const channel = new FrameChannel(socket);
-    const peer: PeerConnection = { key, channel, hello: false, authorized: false, receivedJoin: false, sentJoin: false, historyDirty: false };
+    const peer: PeerConnection = { key, channel, hello: false, authorized: false, receivedJoin: false, sentJoin: false, historyDirty: false, closed: false, processing: Promise.resolve(), connectedEmitted: false };
     this.connections.set(key, peer);
     const timer = setTimeout(() => { if (!peer.hello) channel.close(); }, 10_000);
     timer.unref();
     const admissionTimer = setTimeout(() => { if (!this.membership.has(key)) channel.close(); }, 120_000);
     admissionTimer.unref();
-    let queue = Promise.resolve();
-    let pendingMessages = 0;
+    let pendingMessages = 0, pendingBytes = 0;
     channel.on('message', (message: unknown) => {
-      if (++pendingMessages > 1024) { channel.close(); return; }
-      queue = queue.then(() => this.receive(peer, socket, message)).catch(error => {
-        this.emit('audit', { peer: key });
-        this.emit('warning', new Error(`Cook ${key.slice(0, 8)}: ${(error as Error).message}`)); channel.close();
-      }).finally(() => { pendingMessages--; });
+      if (this.stopped || peer.closed) return;
+      const size = Buffer.byteLength(JSON.stringify(message));
+      if (pendingMessages >= 1024 || pendingBytes + size > MAX_RECEIVE_QUEUE_BYTES) {
+        peer.closed = true; this.emit('audit', { peer: key }); channel.close(); return;
+      }
+      pendingMessages++; pendingBytes += size;
+      if (pendingBytes >= RECEIVE_HIGH_WATER) channel.pause();
+      peer.processing = peer.processing.then(() => this.receive(peer, socket, message)).catch(error => {
+        if (!this.stopped && !peer.closed) {
+          this.emit('audit', { peer: key }); this.emit('warning', new Error(`Cook ${key.slice(0, 8)}: ${(error as Error).message}`));
+        }
+        peer.closed = true; channel.close();
+      }).finally(() => {
+        pendingMessages--; pendingBytes -= size;
+        if (!this.stopped && !peer.closed && pendingBytes <= RECEIVE_LOW_WATER) channel.resume();
+      });
     });
-    channel.on('protocol-error', () => { this.emit('audit', { peer: key }); channel.close(); });
+    channel.on('protocol-error', () => { peer.closed = true; this.emit('audit', { peer: key }); channel.close(); });
     channel.on('close', () => {
+      peer.closed = true;
       clearTimeout(timer);
       clearTimeout(admissionTimer);
       if (this.connections.get(key) === peer) this.connections.delete(key);
-      if (peer.hello) this.emit('disconnected', key);
+      if (peer.hello && !this.stopped) this.emit('disconnected', key);
     });
     void channel.send({ type: 'hello', version: WIRE_VERSION, kitchenId: this.membership.state.kitchenId, proof: this.proof(socket, this.identity.publicKey) }).catch(() => channel.close());
   }
   private async receive(peer: PeerConnection, socket: NoiseSocket, raw: unknown): Promise<void> {
+    if (this.stopped || peer.closed || this.connections.get(peer.key) !== peer) return;
     const message = raw as Record<string, unknown>;
     if (!peer.hello) {
       const hello = Hello.parse(raw);
       const expected = this.proof(socket, socket.remotePublicKey);
       if (hello.kitchenId !== this.membership.state.kitchenId || !timingSafeEqual(Buffer.from(hello.proof, 'hex'), Buffer.from(expected, 'hex'))) throw new Error('Kitchen handshake rejected');
-      peer.hello = true; peer.authorized = this.membership.has(peer.key);
-      await this.sendHistory(peer);
-      this.emit('connected', { key: peer.key, approved: peer.authorized });
+      peer.hello = true;
+      void this.synchronizePeer(peer).catch(() => peer.channel.close());
       return;
     }
     if (message.type === 'membership.start') {
@@ -118,8 +144,9 @@ export class KitchenNetwork extends EventEmitter {
       const chunk = HistoryChunk.parse(raw), transfer = peer.incomingHistory;
       if (!transfer || chunk.index !== transfer.index++) throw new Error('Unexpected membership history chunk');
       const bytes = Buffer.from(chunk.data, 'base64');
+      const expected = Math.min(PEER_CHUNK_BYTES, transfer.size - transfer.received);
+      if (expected <= 0 || bytes.length !== expected || bytes.toString('base64') !== chunk.data) throw new Error('Invalid membership history data');
       transfer.received += bytes.length;
-      if (bytes.toString('base64') !== chunk.data || transfer.received > transfer.size) throw new Error('Invalid membership history data');
       transfer.chunks.push(bytes); return;
     }
     if (message.type === 'membership.end') {
@@ -133,7 +160,6 @@ export class KitchenNetwork extends EventEmitter {
       try { changed = this.membership.importHistory(history); }
       catch (error) { if (this.membership.frozen) await this.persistMembership(); throw error; }
       if (changed) { await this.persistMembership(); await this.syncMembership(); }
-      peer.authorized = this.membership.has(peer.key);
       return;
     }
     if (message.type === 'join.request') {
@@ -141,15 +167,15 @@ export class KitchenNetwork extends EventEmitter {
       peer.receivedJoin = true; this.emit('join-request', { key: peer.key, name: Join.parse(raw).name }); return;
     }
     if (!this.membership.has(this.identity.key) || !this.membership.has(peer.key)) throw new Error('Cook is not approved in the current roster');
-    if (PRIVATE_TYPES.has(String(message.type))) { this.emit('private', { from: peer.key, message: raw }); return; }
+    if (PRIVATE_TYPES.has(String(message.type))) { await this.dispatch('private', { from: peer.key, message: raw }); return; }
     const control = PublicControlSchema.parse(raw);
     if (control.type === 'task.status' && control.requester !== peer.key) throw new Error('Only the requester publishes task status');
     if (control.type === 'governance.proposal' && control.proposal.body.proposer !== peer.key) throw new Error('Proposal sender is not its proposer');
     if (control.type === 'governance.vote' && control.vote.key !== peer.key) throw new Error('Vote sender does not match its authenticated key');
-    this.emit('control', { from: peer.key, message: control });
+    await this.dispatch('control', { from: peer.key, message: control });
   }
-  isConnected(key: PeerKey): boolean { return !!this.connections.get(key)?.hello && this.membership.has(key); }
-  connectedKeys(): PeerKey[] { return [...this.connections.values()].filter(peer => peer.hello && this.membership.has(peer.key)).map(peer => peer.key); }
+  isConnected(key: PeerKey): boolean { const peer = this.connections.get(key); return !!peer?.hello && peer.authorized && !peer.closed && this.membership.has(key); }
+  connectedKeys(): PeerKey[] { return [...this.connections.values()].filter(peer => peer.hello && peer.authorized && !peer.closed && this.membership.has(peer.key)).map(peer => peer.key); }
   async requestAdmission(name: string): Promise<void> {
     const message = Join.parse({ type: 'join.request', name });
     await Promise.all([...this.connections.values()].filter(peer => peer.hello && !peer.sentJoin).map(peer => {
@@ -158,7 +184,7 @@ export class KitchenNetwork extends EventEmitter {
   }
   async send(key: PeerKey, message: unknown): Promise<void> {
     const peer = this.connections.get(key);
-    if (!peer?.hello || !this.membership.has(this.identity.key) || !this.membership.has(key)) throw new Error('Approved cook is not connected');
+    if (this.stopped || peer?.closed || !peer?.hello || !peer.authorized || !this.membership.has(this.identity.key) || !this.membership.has(key)) throw new Error('Approved cook is not connected');
     await peer.channel.send(message);
   }
   async broadcast(message: PublicControl): Promise<void> {
@@ -166,18 +192,19 @@ export class KitchenNetwork extends EventEmitter {
     await Promise.all(this.connectedKeys().map(key => this.send(key, parsed).catch(() => {})));
   }
   async syncMembership(): Promise<void> {
+    if (this.stopped) return;
     this.connectRoster();
     for (const peer of this.connections.values()) {
       if (!peer.hello) continue;
       if (!this.membership.has(this.identity.key) || (peer.authorized && !this.membership.has(peer.key))) {
         this.swarm.leavePeer(keyBytes(peer.key)); peer.channel.close(); continue;
       }
-      peer.authorized = this.membership.has(peer.key);
-      void this.sendHistory(peer).catch(() => peer.channel.close());
+      void this.synchronizePeer(peer).catch(() => peer.channel.close());
     }
     this.emit('membership', this.membership.state);
   }
   private connectRoster(): void {
+    if (this.stopped) return;
     const approved = new Set(this.membership.has(this.identity.key) ? this.membership.state.members.map(member => member.key).filter(key => key !== this.identity.key) : []);
     for (const key of this.directPeers) if (!approved.has(key)) { this.swarm.leavePeer(keyBytes(key)); this.directPeers.delete(key); }
     if (!this.membership.has(this.identity.key)) return;
@@ -193,21 +220,36 @@ export class KitchenNetwork extends EventEmitter {
         if (bytes.length > MAX_HISTORY_BYTES) throw new Error('Kitchen membership history exceeds supported limit');
         await peer.channel.send({ type: 'membership.start', size: bytes.length, hash: createHash('sha256').update(bytes).digest('hex') });
         let index = 0;
-        for (let offset = 0; offset < bytes.length; offset += 16_384) {
-          await peer.channel.send({ type: 'membership.chunk', index: index++, data: bytes.subarray(offset, offset + 16_384).toString('base64') });
+        for (let offset = 0; offset < bytes.length; offset += PEER_CHUNK_BYTES) {
+          await peer.channel.send({ type: 'membership.chunk', index: index++, data: bytes.subarray(offset, offset + PEER_CHUNK_BYTES).toString('base64') });
         }
         await peer.channel.send({ type: 'membership.end' });
-      } while (peer.historyDirty);
+      } while (peer.historyDirty && !this.stopped && !peer.closed);
     })();
     peer.sendingHistory = sending;
     try { await sending; } finally { delete peer.sendingHistory; }
   }
-  async stop(): Promise<void> {
+  private async synchronizePeer(peer: PeerConnection): Promise<void> {
+    await this.sendHistory(peer);
+    if (this.stopped || peer.closed || this.connections.get(peer.key) !== peer) return;
+    const approved = this.membership.has(peer.key), changed = !peer.authorized && approved;
+    peer.authorized = approved;
+    if (!peer.connectedEmitted || changed) {
+      peer.connectedEmitted = true; this.emit('connected', { key: peer.key, approved });
+    }
+  }
+  stop(): Promise<void> {
+    if (this.stopping) return this.stopping;
     this.stopped = true;
-    for (const peer of this.connections.values()) peer.channel.close();
+    return this.stopping = this.stopNetwork();
+  }
+  private async stopNetwork(): Promise<void> {
+    const peers = [...this.connections.values()];
+    for (const peer of peers) { peer.closed = true; peer.channel.close(); }
+    await Promise.allSettled(peers.flatMap(peer => [peer.processing, ...(peer.sendingHistory ? [peer.sendingHistory] : [])]));
     this.connections.clear();
-    // Force destruction skips discovery cleanup in Hyperswarm; clear its refresh timers first.
-    await this.swarm.clear();
-    await this.swarm.destroy({ force: true });
+    try { await this.swarm.clear(); }
+    finally { await this.swarm.destroy({ force: true }); }
+    await this.starting?.catch(() => {});
   }
 }

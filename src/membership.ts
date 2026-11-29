@@ -24,7 +24,8 @@ export const VoteSchema = z.object({ key: Key, approve: z.boolean(), signature: 
 export type Vote = z.infer<typeof VoteSchema>;
 export const CertificateSchema = z.object({ proposal: ProposalSchema, votes: z.array(VoteSchema).min(1).max(128) }).strict();
 export type Certificate = z.infer<typeof CertificateSchema>;
-export const HistorySchema = z.array(CertificateSchema).max(1024);
+const MAX_HISTORY_ENTRIES = 1024;
+export const HistorySchema = z.array(CertificateSchema).max(MAX_HISTORY_ENTRIES);
 export const MAX_HISTORY_BYTES = 4 * 1024 * 1024;
 export interface Roster {
   kitchenId: string; name: string; creator: PeerKey; epoch: number; locked: boolean;
@@ -168,5 +169,13 @@ export class Membership {
     this.roster = next; this.certificates = structuredClone(history);
     return true;
   }
-  commit(certificate: Certificate): void { this.importHistory([...this.history, certificate]); }
+  commit(candidate: Certificate): void {
+    if (this.frozen) throw new Error('Membership is frozen after conflicting certified history');
+    if (this.certificates.length >= MAX_HISTORY_ENTRIES) throw new Error('Membership history exceeds supported limit');
+    const certificate = CertificateSchema.parse(candidate);
+    const history = [...this.certificates, certificate];
+    if (Buffer.byteLength(JSON.stringify(history)) > MAX_HISTORY_BYTES) throw new Error('Membership history exceeds supported limit');
+    const next = nextRoster(this.roster, certificate);
+    this.roster = next; this.certificates = history;
+  }
 }

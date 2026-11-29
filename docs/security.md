@@ -39,6 +39,13 @@
   or an absent majority can stall membership changes; conflicting valid
   certificates freeze governance. There is no automatic quorum reduction or
   claim of Byzantine consensus. Don't experiment with membership on a critical team.
+- Peer connections bound outgoing queues to 256 messages / 2 MiB and incoming
+  pending work to 1,024 messages / 2 MiB. Slow application handlers pause socket
+  reads; overload or a stalled write closes that connection. Membership and
+  artifact transfers use 16 KiB logical chunks (the final chunk may be shorter),
+  so byte limits also bound buffered chunk counts. TCP fragmentation is handled
+  separately by the frame decoder. These limits reduce resource exhaustion;
+  they do not make an approved peer trustworthy.
 
 See [harness setup and truthful allowance support](harnesses.md). Container
 account allowance stays **unknown**; host-account quotas are not reused.
