@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, writeFile, copyFile, chmod, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, copyFile, chmod, rm, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 const execute = promisify(execFile);
 test('explicit PR creation passes literal arguments and refuses unrelated changes before committing', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'kitchen-pr-'));
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'kitchen-pr-')));
   try {
     for (const binary of ['git', 'gh']) { await copyFile('test/fixtures/git-mock.mjs', join(root, binary)); await chmod(join(root, binary), 0o755); }
     const log = join(root, 'arguments.jsonl'), sentinel = join(root, 'MUST_NOT_EXIST');
