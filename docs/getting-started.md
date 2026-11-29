@@ -37,6 +37,11 @@ coding-kitchen join 'CK1.…' --name Sam --harness codex
 coding-kitchen start
 ```
 
+On the creator's dashboard, open **Cooks**, select the waiting teammate and
+press **a** (or use `/admit COOK_KEY_PREFIX`). Each machine that accepts work
+also completes the runtime setup, native sign-in and verification above using
+its own account.
+
 Starting without a saved kitchen offers create/join interactively. The global
 installation puts `coding-kitchen` on PATH; `kitchen` is a compatible alias.
 Update with `npm install --global coding-kitchen@latest`. For source builds,
@@ -73,8 +78,17 @@ committed snapshot. Your working branch and uncommitted files stay untouched.
 No Git credentials, SSH-agent socket, original `.git`, hooks or untracked files
 are sent to a cook. Each recipe starts in its own chief-side Git worktree. Follow-up stages use its
 latest checkpoint rather than changing the original checkout.
-Registration does not grant incoming work; requester/project permissions remain
-separate. `/sync parser` refreshes explicitly, and `project remove parser` removes
+Registration does not grant incoming work. On the accepting cook's dashboard,
+allow this requester and project before sending the first Code task:
+
+```text
+/project allow REQUESTER_KEY parser
+```
+
+Replace `REQUESTER_KEY` with the chief's public key from `coding-kitchen status`.
+For text questions, the separate grant is `/questions REQUESTER_KEY on`.
+See [cook project policy](usage.md#cook-project-policy) for revocation and Files grants.
+ `/sync parser` refreshes explicitly, and `project remove parser` removes
 the registration without deleting the original repository or staged results.
 
 To clone into a new chosen folder first:

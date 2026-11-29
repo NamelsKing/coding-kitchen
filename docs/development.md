@@ -40,7 +40,8 @@ Releases are published from GitHub Actions through npm trusted publishing (OIDC)
 No npm token or repository secret is required. The publisher is bound to
 `NamelsKing/coding-kitchen`, workflow `publish.yml`, environment `npm`.
 
-1. Update `package.json`, the lockfile and the CLI version together.
+1. Update `package.json`, `package-lock.json`, the `--version` literal in
+   `src/cli.tsx` and the dashboard version in `src/ui.tsx` together.
 2. Run the checks above and merge the release commit to `main`.
 3. Tag that commit `vX.Y.Z` matching the package version, and push the tag.
 4. Check the Publish npm workflow, then verify the npm version and provenance.

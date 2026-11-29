@@ -22,7 +22,7 @@ only to the requester and the accepting cook.
 
 **Alpha software.** Incoming work requires the cook's approval by default.
 
-Agent adapters: **Codex · Claude Code · Cursor · Pi**. The [adapter API](docs/api.md#agent-adapters)
+Agent adapter APIs: **Codex · Claude Code · Cursor · Pi**. The [adapter API](docs/api.md#agent-adapters)
 also lets contributors integrate another harness.
 
 <br clear="right" />
