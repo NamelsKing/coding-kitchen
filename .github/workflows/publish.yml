@@ -1,0 +1,39 @@
+name: Publish npm
+on:
+  push:
+    tags:
+      - 'v*'
+permissions:
+  contents: read
+concurrency:
+  group: npm-release
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: npm
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - name: Verify release tag
+        run: |
+          node --input-type=module -e "import fs from 'node:fs'; const p = JSON.parse(fs.readFileSync('package.json')); if (process.env.GITHUB_REF_NAME !== 'v' + p.version || !/^\\d+\\.\\d+\\.\\d+$/.test(p.version)) throw new Error('Tag must match a stable package version');"
+      - run: npm install --global npm@11.20.0
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      - run: npm run test:network
+      - run: npm run build
+      - run: npm pack --dry-run
+      - name: Publish with npm trusted publishing
+        run: npm publish --access public --provenance

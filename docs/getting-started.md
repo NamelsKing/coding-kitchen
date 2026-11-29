@@ -13,11 +13,7 @@ Linux engine. Docker Desktop is optional; see [licensing](licensing.md).
 Follow Docker Sandboxes’ platform requirements when installing the runtime.
 
 ```sh
-git clone https://github.com/NamelsKing/coding-kitchen.git
-cd coding-kitchen
-npm ci
-npm run build
-npm link --offline --ignore-scripts
+npm install --global coding-kitchen
 coding-kitchen --help
 ```
 
@@ -41,10 +37,10 @@ coding-kitchen join 'CK1.…' --name Sam --harness codex
 coding-kitchen start
 ```
 
-Starting without a saved kitchen offers create/join interactively. The local npm
-link installs `coding-kitchen` on PATH; `kitchen` remains a compatible alias.
-Keep the checkout in place while using the link. This alpha is installed from
-source; npm releases are on the [roadmap](../ROADMAP.md).
+Starting without a saved kitchen offers create/join interactively. The global
+installation puts `coding-kitchen` on PATH; `kitchen` is a compatible alias.
+Update with `npm install --global coding-kitchen@latest`. For source builds,
+see [contributing](development.md).
 
 Use `runtime setup --sbx /absolute/path/to/sbx` if it is not on PATH. Run native
 login yourself in an interactive terminal; Kitchen does not capture login codes

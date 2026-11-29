@@ -1,6 +1,8 @@
 # Contributing
 
-Use Node.js 22.20 or later. Install dependencies with `npm ci`.
+Use Node.js 22.20 or later. Clone the repository, then install dependencies with `npm ci`.
+After `npm run build`, use `npm link --offline --ignore-scripts` for a local CLI.
+Keep that checkout in place while using the link.
 
 ```sh
 npm run check
@@ -31,3 +33,18 @@ fresh task context and stop every task process before collecting results.
 
 Include adapter contract fixtures, setup instructions and boundary tests in a
 pull request. See the [TypeScript API](api.md) and [roadmap](../ROADMAP.md).
+
+## Releases
+
+Releases are published from GitHub Actions through npm trusted publishing (OIDC).
+No npm token or repository secret is required. The publisher is bound to
+`NamelsKing/coding-kitchen`, workflow `publish.yml`, environment `npm`.
+
+1. Update `package.json`, the lockfile and the CLI version together.
+2. Run the checks above and merge the release commit to `main`.
+3. Tag that commit `vX.Y.Z` matching the package version, and push the tag.
+4. Check the Publish npm workflow, then verify the npm version and provenance.
+
+Only matching stable version tags publish. The release workflow repeats type,
+unit, peer and package checks before publication. Do not add `NPM_TOKEN` or
+`NODE_AUTH_TOKEN` secrets to this workflow.

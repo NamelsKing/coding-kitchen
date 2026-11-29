@@ -52,3 +52,11 @@ export function outputWindow(text: string, columns: number, count: number, scrol
   return { text: lines.slice(start, start + capacity).join('\n'), maximum,
     range: `${start + 1}–${Math.min(lines.length, start + capacity)} of ${lines.length}` };
 }
+
+export function recipeWindow(task: RecipeView | undefined, harness: string, tab: 'response' | 'result' | undefined, columns: number, count: number, scroll = 0) {
+  if (tab !== 'result' && !(task?.state === 'failed' && task.note)) {
+    const cached = task?.responseWindow?.(columns, count, scroll);
+    if (cached) return cached;
+  }
+  return outputWindow(recipeOutput(task, harness, tab), columns, count, scroll);
+}

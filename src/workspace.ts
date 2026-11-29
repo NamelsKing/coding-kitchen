@@ -16,7 +16,7 @@ export async function git(cwd: string, args: string[]): Promise<Buffer> {
 }
 export async function cleanBase(repository: string, expected?: string): Promise<string> {
   const root = (await cleanTaskGit(repository, ['rev-parse', '--show-toplevel'])).toString().trim();
-  if (resolve(repository) !== resolve(root)) throw new Error('Use the repository root for a coding recipe');
+  if (await realpath(repository) !== await realpath(root)) throw new Error('Use the repository root for a coding recipe');
   const base = (await cleanTaskGit(repository, ['rev-parse', 'HEAD'])).toString().trim();
   if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base)) throw new Error('Repository needs a committed base');
   if (expected && base !== expected) throw new Error('Repository HEAD no longer matches the task base');

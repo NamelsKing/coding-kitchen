@@ -2,9 +2,9 @@
 
 <img align="right" src="docs/chef.svg" width="88" alt="Coding Kitchen chef" />
 
-[![version](https://img.shields.io/badge/version-0.1.0-yellow)](package.json)
+[![npm version](https://img.shields.io/npm/v/coding-kitchen)](https://www.npmjs.com/package/coding-kitchen)
 [![CI](https://github.com/NamelsKing/coding-kitchen/actions/workflows/ci.yml/badge.svg)](https://github.com/NamelsKing/coding-kitchen/actions/workflows/ci.yml)
-[![npm](https://img.shields.io/badge/npm-not%20published-lightgrey)](package.json)
+[![Publish npm](https://github.com/NamelsKing/coding-kitchen/actions/workflows/publish.yml/badge.svg)](https://github.com/NamelsKing/coding-kitchen/actions/workflows/publish.yml)
 [![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 **Make the most of your team's coding-agent allowance.**
@@ -36,16 +36,14 @@ Docker-compatible engine and [Docker Sandboxes](https://docs.docker.com/ai/sandb
 The CLI shows what's missing on first start.
 
 ```sh
-git clone https://github.com/NamelsKing/coding-kitchen.git
-cd coding-kitchen
-npm ci && npm run build
-npm link --offline --ignore-scripts
+npm install --global coding-kitchen
 coding-kitchen
 ```
 
 Create a kitchen or join with your team's invite. Run `coding-kitchen doctor`
 for the checklist; follow [setup](docs/getting-started.md) for native sign-in,
-runtime configuration and your first task. Install from source for this alpha.
+runtime configuration and your first task. Source builds and release instructions
+are in [contributing](docs/development.md).
 
 ## What you can do
 

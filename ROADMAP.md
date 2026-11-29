@@ -8,8 +8,8 @@
   outputs with their source base. The chief keeps the recipe open and can assign
   another cook to continue in a fresh session. Credentials, personal memory and
   unrelated host logs never belong in a checkpoint.
-- **npm releases.** Installable CLI releases, trusted CI publishing and clear
-  upgrade/migration notes.
+- **Upgrade/migration notes.** Document any state or wire-protocol changes
+  alongside future CLI releases.
 - **More isolated runtime profiles.** Extend the existing agent-adapter API with
   contributor-maintained runtime bindings and reproducible boundary checks.
 

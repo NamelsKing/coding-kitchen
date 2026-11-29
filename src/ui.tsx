@@ -10,7 +10,7 @@ import { editComposer, initialNavigation, navigate, type Navigation } from './na
 import { copyText, readText } from './clipboard.js';
 import { encodeInvite } from './membership.js';
 import type { CommandResult } from './commands.js';
-import { activeRecipe, outputWindow, recipeOutput, reconcileNavigation, rowWindow, tableHeight, terminalLayout } from './viewport.js';
+import { activeRecipe, recipeWindow, reconcileNavigation, rowWindow, tableHeight, terminalLayout } from './viewport.js';
 export { sessionView } from './view.js';
 export type { DashboardView } from './view.js';
 
@@ -72,7 +72,7 @@ export function Dashboard({ view, navigation = initialNavigation(), input = '', 
   if (layout.tooSmall) return <Box flexDirection="column" padding={1}><Text bold color="yellow">CODING KITCHEN</Text><Text>Resize to at least 76 columns × 36 rows.</Text><Text dimColor>Current: {columns} × {terminalRows}. Ctrl+C closes this instance.</Text></Box>;
   const active = activeRecipe(view, nav), cookPage = rowWindow(view.cooks, nav.rows.cooks, layout.cookRows, nav.offsets?.cooks);
   const detailHeight = layout.bodyRows - tableHeight(taskRows(view, 'outgoing').length, layout.taskRows) - tableHeight(taskRows(view, 'incoming').length, layout.taskRows);
-  const output = nav.screen === 'dashboard' ? outputWindow(recipeOutput(active, view.harness, nav.detailTab), Math.floor((columns - 2) * .73) - 4, detailHeight - 5, nav.detailScroll) : { text: '', range: '' };
+  const output = nav.screen === 'dashboard' ? recipeWindow(active, view.harness, nav.detailTab, Math.floor((columns - 2) * .73) - 4, detailHeight - 5, nav.detailScroll) : { text: '', range: '' };
   const selectedTask = nav.panel === 'cooks' ? null : rows[nav.rows[nav.panel]];
   const chosenCook = view.cooks[nav.rows.cooks];
   const chars = Array.from(input), caret = Math.min(nav.cursor, chars.length), start = Math.max(0, caret - (columns - 18));
@@ -217,7 +217,7 @@ export function LiveDashboard({ session, gate, onCommand, clipboardReader = read
     const currentView = viewRef.current, dimensions = sizeRef.current, layout = terminalLayout(dimensions.rows, dimensions.columns, currentView.proposals.length);
     if (layout.tooSmall && !(key.ctrl && input === 'c')) return;
     const detailRows = layout.bodyRows - tableHeight(taskRows(currentView, 'outgoing').length, layout.taskRows) - tableHeight(taskRows(currentView, 'incoming').length, layout.taskRows) - 5;
-    const maximum = current.screen === 'dashboard' && key.ctrl && ['up', 'down', 'home', 'end'].includes(name) ? outputWindow(recipeOutput(activeRecipe(currentView, current), currentView.harness, current.detailTab), Math.floor((dimensions.columns - 2) * .73) - 4, detailRows).maximum : 0;
+    const maximum = current.screen === 'dashboard' && key.ctrl && ['up', 'down', 'home', 'end'].includes(name) ? recipeWindow(activeRecipe(currentView, current), currentView.harness, current.detailTab, Math.floor((dimensions.columns - 2) * .73) - 4, detailRows).maximum : 0;
     const result = current.composing ? editComposer(current, input, { name, ctrl: key.ctrl, shift: key.shift }) : navigate(current, { name, ctrl: key.ctrl, shift: key.shift }, currentView, { taskRows: layout.taskRows, cookRows: layout.cookRows, outputMaximum: maximum });
     navigationRef.current = result.navigation;
     setNav(result.navigation); if (result.selected) setSelected(result.selected);

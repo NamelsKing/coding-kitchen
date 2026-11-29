@@ -80,5 +80,20 @@
   "repository": {
     "type": "git",
     "url": "https://github.com/NamelsKing/coding-kitchen.git"
+  },
+  "homepage": "https://github.com/NamelsKing/coding-kitchen#readme",
+  "bugs": {
+    "url": "https://github.com/NamelsKing/coding-kitchen/issues"
+  },
+  "keywords": [
+    "p2p",
+    "coding-agents",
+    "cli",
+    "hyperswarm",
+    "developer-tools"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
   }
 }

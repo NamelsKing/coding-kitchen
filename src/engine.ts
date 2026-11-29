@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { appendTaskText } from './response-view.js';
 import { randomUUID, randomInt, createHash } from 'node:crypto';
 import { PEER_CHUNK_BYTES } from './framing.js';
 import { mkdir, readFile, writeFile, realpath, rename, rm } from 'node:fs/promises';
@@ -913,7 +914,7 @@ export class TaskEngine extends EventEmitter {
       const cached = this.responseSizes.get(task), text = terminalText(message.text);
       const bytes = (cached?.length === task.text.length ? cached.bytes : Buffer.byteLength(task.text)) + Buffer.byteLength(text);
       if (bytes > 2 * 1024 * 1024) throw new Error('Task output exceeds limit');
-      task.text += text;
+      appendTaskText(task, text);
       this.responseSizes.set(task, { length: task.text.length, bytes }); this.changed();
     } else if (message.type === 'task.result') {
       await this.finishDelivery(task, from, message);
@@ -963,7 +964,7 @@ export class TaskEngine extends EventEmitter {
           const text = terminalText(event.text);
           textBytes += Buffer.byteLength(text);
           if (textBytes > 2 * 1024 * 1024) { run.controller.abort(); return; }
-          task.text += text; this.changed();
+          appendTaskText(task, text); this.changed();
           pending += text.slice(0, 16_000 - pending.length);
           if (pending && !sending) void sendPreview();
         }, onPermission: async request => {

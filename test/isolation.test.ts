@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, writeFile, rm, symlink, link } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, writeFile, rm, symlink, link, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
@@ -58,7 +58,7 @@ test('runtime file validation rejects traversal, alias collisions, conflicts, in
   for (const files of [[item('../escape')], [item('.git/config')], [item('A'),item('a')], [item('a'),item('a/b')], [item('a','YQ')], Array.from({length:513},(_,i)=>item(`${i}`))]) assert.throws(() => validateRuntimeFiles(files));
 });
 test('runtime copies reject links and preserve the old tree on invalid export', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'kitchen-copy-')); const tree = join(root,'tree'); await mkdir(tree);
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'kitchen-copy-'))); const tree = join(root,'tree'); await mkdir(tree);
   try {
     await mkdir(join(tree,'.git')); await assert.rejects(readRuntimeFiles(tree),/not a Git checkout/); await rm(join(tree,'.git'),{recursive:true});
     await writeFile(join(tree,'safe'),'original'); await symlink('/etc/passwd',join(tree,'link'));
