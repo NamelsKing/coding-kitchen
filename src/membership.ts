@@ -127,6 +127,10 @@ export class Membership {
     return this.encoded;
   }
   get savedBallots(): Record<string, string> { return { ...this.ballots }; }
+  hasFinalized(proposal: Proposal): boolean {
+    const certificate = this.certificates[proposal.body.epoch - 1];
+    return !!certificate && digest(certificate.proposal) === digest(proposal);
+  }
   has(key: PeerKey): boolean { return this.roster.members.some(member => member.key === key); }
   checkProposal(candidate: unknown): Proposal {
     if (this.frozen) throw new Error('Membership is frozen after conflicting certified history');

@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { join } from 'node:path';
@@ -9,7 +9,7 @@ import { newIdentity } from '../src/identity.js';
 import { createInvite, Membership, type Proposal, type Vote } from '../src/membership.js';
 import { unknownAllowance } from '../src/harness.js';
 
-test('concurrent valid votes finalize once and certified replay cannot reopen a proposal', async t => {
+async function fixture(t: TestContext) {
   const identities = [newIdentity(), newIdentity(), newIdentity()], owner = identities[0]!;
   const invite = createInvite(owner, 'Fixture', 'Founder'), membership = new Membership(invite);
   for (const identity of identities.slice(1)) {
@@ -20,8 +20,7 @@ test('concurrent valid votes finalize once and certified replay cannot reopen a 
   membership.commit(membership.certify(lock, [await membership.vote(owner, lock, true, async () => {})]));
   const store = new KitchenStore(join(tmpdir(), 'governance-no-disk')); store.identity = owner;
   store.saveSettings = async () => {};
-  let writes = 0, release!: () => void; const barrier = new Promise<void>(resolve => { release = resolve; });
-  store.save = async name => { if (name === 'proposals.json' && ++writes <= 2) { if (writes === 2) release(); await barrier; } };
+  store.save = async () => {};
   const dht = Object.assign(new EventEmitter(), { createServer: () => ({ close() {} }), destroy() {} });
   const session = new KitchenSession(store, { version: 1, name: 'Founder', harness: 'codex', auto: false, discloseAllowance: false,
     invite, history: membership.history, ballots: {}, frozen: false }, { id: 'custom', async allowance() { return unknownAllowance(); }, async run() { throw Error('Unused'); } }, { network: { dht } });
@@ -29,9 +28,32 @@ test('concurrent valid votes finalize once and certified replay cannot reopen a 
   const proposal = session.membership.propose(owner, { type: 'remove', key: identities[2]!.key });
   const votes = await Promise.all(identities.slice(0, 2).map(identity => session.membership.vote(identity, proposal, true, async () => {})));
   const record = (session as unknown as { recordVote(p: Proposal, v: Vote): Promise<void> }).recordVote.bind(session);
+  return { record, proposal, votes, session, membership, identities, store };
+}
+
+test('concurrent valid votes finalize once and certified replay cannot reopen a proposal', async t => {
+  const { record, proposal, votes, session, membership, identities } = await fixture(t);
   await Promise.all(votes.map(vote => record(proposal, vote)));
   assert.equal(session.membership.state.epoch, membership.state.epoch + 1);
   assert.equal(session.membership.has(identities[2]!.key), false);
   await record(proposal, votes[0]!); assert.equal(session.proposals.size, 0);
   assert.equal(session.membership.state.epoch, membership.state.epoch + 1);
+  Object.defineProperty(session.membership, 'history', { get() { throw Error('Replay scanned all history'); } });
+  await record(proposal, votes[0]!);
+});
+
+test('duplicate finalization waits for persistence and shares its failure', async t => {
+  const { record, proposal, votes, store } = await fixture(t);
+  await record(proposal, votes[0]!);
+  let entered!: () => void, release!: () => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  const barrier = new Promise<void>(resolve => { release = resolve; });
+  const failure = new Error('synthetic disk failure');
+  store.saveSettings = async () => { entered(); await barrier; throw failure; };
+  const first = record(proposal, votes[1]!); await started;
+  let settled = false; const duplicate = record(proposal, votes[1]!).finally(() => { settled = true; });
+  await new Promise(resolve => setImmediate(resolve)); assert.equal(settled, false);
+  const results = Promise.allSettled([first, duplicate]); release();
+  for (const result of await results) { assert.equal(result.status, 'rejected'); if (result.status === 'rejected') assert.equal(result.reason, failure); }
+  await assert.rejects(record(proposal, votes[0]!), /synthetic disk failure/);
 });

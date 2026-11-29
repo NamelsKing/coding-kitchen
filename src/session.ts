@@ -21,6 +21,8 @@ export class KitchenSession extends EventEmitter {
   readonly proposals = new Map<string, { proposal: Proposal; votes: Vote[] }>();
   private serial = Promise.resolve();
   private persistence = Promise.resolve();
+  private membershipPersistence = Promise.resolve();
+  private voteWork = Promise.resolve();
   private closing = false;
   private starting?: Promise<void>;
   private stopping?: Promise<void>;
@@ -72,7 +74,7 @@ export class KitchenSession extends EventEmitter {
     this.emit('change');
   }
   persist(ballots = this.membership.savedBallots): Promise<void> {
-    const next = this.persistence.then(() => this.persistNow(ballots)); this.persistence = next.catch(() => {}); return next;
+    const next = this.persistence.then(() => this.persistNow(ballots)); this.membershipPersistence = next; this.persistence = next.catch(() => {}); return next;
   }
   private async persistNow(ballots: Record<string, string>): Promise<void> {
     this.settings.history = this.membership.history; this.settings.ballots = ballots; this.settings.frozen = this.membership.frozen;
@@ -137,10 +139,14 @@ export class KitchenSession extends EventEmitter {
     }
     if (message.type === 'governance.vote') await this.recordVote(message.proposal, message.vote);
   }
-  private async recordVote(proposal: Proposal, vote: Vote): Promise<void> {
+  private recordVote(proposal: Proposal, vote: Vote): Promise<void> {
+    const work = this.voteWork.then(() => this.applyVote(proposal, vote));
+    this.voteWork = work.catch(() => {}); return work;
+  }
+  private async applyVote(proposal: Proposal, vote: Vote): Promise<void> {
     const id = digest(proposal);
-    const finalized = () => this.membership.state.epoch >= proposal.body.epoch && this.membership.history.some(item => digest(item.proposal) === id);
-    if (finalized()) return;
+    const finalized = () => this.membership.hasFinalized(proposal);
+    if (finalized()) { await this.membershipPersistence; return; }
     this.membership.checkVote(proposal, vote);
     const pending = this.proposals.get(id) ?? { proposal, votes: [] };
     const previous = pending.votes.find(item => item.key === vote.key);
@@ -150,7 +156,7 @@ export class KitchenSession extends EventEmitter {
     this.proposals.set(id, pending); await this.saveProposals();
     // Local and received votes can yield to the same durable write. A valid
     // certificate or history sync may have finalized this exact proposal.
-    if (finalized()) return;
+    if (finalized()) { await this.membershipPersistence; return; }
     const majority = this.membership.state.locked ? Math.floor(this.membership.state.members.length / 2) + 1 : 1;
     if ([true, false].some(approved => pending.votes.filter(item => item.approve === approved).length >= majority)) {
       this.membership.commit(this.membership.certify(proposal, pending.votes)); await this.persist();
@@ -184,7 +190,7 @@ export class KitchenSession extends EventEmitter {
       await this.starting?.catch(() => {});
       await Promise.allSettled(this.membershipWork);
       await this.store.drainOperations();
-      await this.engine.stop(); await this.serial; await this.persist();
+      await this.engine.stop(); await this.serial; await this.voteWork; await this.persist();
       this.store.logs.record('session.stopped');
       if (networkError) throw networkError;
     } finally { await this.store.close(); }
