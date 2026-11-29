@@ -1,9 +1,8 @@
 # Runtime and harness setup
 
-Codex delegation requires the credential-injection runtime to pass its full
-boundary checks on this installation. Membership, a project grant, native sign-in and a
-system prompt do not establish runtime readiness. Old Docker profiles that copy
-a provider login into the task home are rejected, even if previously verified.
+Configure a cook-owned isolated runtime before accepting work. The runtime keeps
+credentials outside task tools, copies only the task's files and returns verified
+results. Kitchen membership and project grants remain separate permissions.
 
 ## One-time setup
 
@@ -46,9 +45,8 @@ A failed or interrupted verification leaves execution disabled.
 
 The Docker account sign-in is separate from provider sign-in. Native provider
 OAuth for Codex uses `runtime login codex`; it does not import existing CLI files
-or use separately billed API keys. Claude's subscription needs its native `/login`
-flow and remains blocked until its adapter is verified. Provider login alone
-never enables an unverified adapter.
+or use separately billed API keys. Claude uses its native `/login` flow. Provider login and runtime configuration
+are separate steps.
 
 ## Project-only context
 
@@ -103,24 +101,12 @@ Verification tests actual owner-loss cleanup and cancellation during an
 authenticated response before readiness can be granted.
 Killing a CLI connection alone is insufficient.
 
-## Current validation and provider status
+## Agent adapters
 
-- Codex is the only supported credential-injection profile. Its verifier requires
-  native placeholder/injection checks, exact routes, namespace host-tool denial,
-  real coding/export, fresh-state separation and cancellation. Native HTTP uses
-  full context with storage off; compression is disabled so the filter can inspect
-  requests. No readable account token is copied into the VM.
-- A long-lived OAuth expiry/renewal cycle has not been observed. Renewal belongs
-  to the native host broker; Kitchen does not expose a refresh endpoint to tasks.
-- Current native validation is macOS/Apple Silicon with sbx 0.54.1. Other platforms
-  require their own successful verification; this is not a universal isolation
-  guarantee.
-- Claude remains blocked: its ACP bridge reads project settings before native
-  startup. Environment guards alone do not fix that earlier path. Cursor and Pi
-  are also blocked until their isolated adapters are verified.
-- No provider-hosted cloud job is submitted. `cloud-only` fails closed because the
-  supported provider CLIs do not supply the complete source/result/cancellation
-  contract. There is no private API or host-agent fallback.
+The command API includes Codex, Claude Code, Cursor and Pi. The native CLI owns
+authentication. Pi uses a separate ACP bridge because Pi's native JSONL RPC is a
+different protocol. See the [adapter API](api.md#agent-adapters) for command
+construction, discovery and extension points.
 
 Synthetic Docker fixtures test filesystem/network/resource containment, native
 protocol policy, hostile Git metadata, collector validation and cancellation.
@@ -138,7 +124,7 @@ KITCHEN_SBX_TESTS=1 KITCHEN_SBX_STATE=/absolute/private/state node --import tsx 
 
 Production readiness cannot be granted by `runtime setup` or a successful login
 alone. Missing boundary evidence, changed runtime fingerprints or unsupported
-adapters remain blocked. Native sign-in and separately authorized live model
+runtime profiles require configuration. Native sign-in and separately authorized live model
 tests are distinct from synthetic tests. No npm publication is automatic.
 
 References: [Docker credential injection](https://docs.docker.com/ai/sandboxes/configuration/credentials/),

@@ -109,7 +109,7 @@ export class CredentialRuntime {
     return state;
   }
   async login(provider:'docker'|RuntimeProfile):Promise<void> {
-    if(provider==='claude')throw new Error('Claude subscription login is blocked until its project-only adapter is verified. It requires the native Claude /login flow; sbx secret set anthropic --oauth is not supported.');
+    if(provider==='claude')throw new Error('Claude requires its native /login flow in a configured isolated runtime.');
     if(!process.stdin.isTTY||!process.stdout.isTTY)throw new Error('Run native login yourself in an interactive terminal; authentication output is not captured');
     await assertNativeCredentialStore(this.env);
     const args=provider==='docker'?['login']:['secret','set','openai','--oauth'];

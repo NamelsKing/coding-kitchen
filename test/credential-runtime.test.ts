@@ -39,7 +39,7 @@ test('independent setup forces deny-all and disables every host integration but 
     await assert.rejects(runtime.assertReady(),/not verified/);
     assert.equal(credentialRuntimeAttested({...state,stage:'verified',verifiedAt:new Date().toISOString()}),false);
     await assert.rejects(runtime.login('codex'),/interactive terminal/);
-    await assert.rejects(runtime.login('claude'),/native Claude \/login flow/);
+    await assert.rejects(runtime.login('claude'),/native \/login flow.*isolated runtime/);
     await f.store.save('credential-runtime.json',{...state,binaryHash:'0'.repeat(64)});
     await assert.rejects(runtime.status(),/Runtime changed/);
   }finally{const env=await credentialRuntimeEnvironment(f.store.root);await rm(new URL(env.DOCKER_SANDBOXES_API!).pathname.replace(/\/api.sock$/,''),{recursive:true,force:true});await f.close();}

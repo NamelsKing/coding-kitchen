@@ -137,7 +137,7 @@ export async function configuredHarness(id: Settings['harness'], store?: Kitchen
     if (typeof mode !== 'string' || !['cloud-preferred', 'cloud-only', 'container'].includes(mode)) throw new Error('Unsupported execution mode; execution disabled');
     if (mode === 'cloud-only') throw new Error(CLOUD_LIMIT);
     if (!store) throw new Error('Execution disabled: configure and verify the isolated runtime first');
-    if(id!=='codex')throw new Error(`${id} remains blocked pending its credential-free project-only adapter verification`);
+    if(id!=='codex')throw new Error(`No credential-isolated runtime is configured for ${id}. Add a trusted runtime binding for this adapter.`);
     const runtime=await CredentialRuntime.open(store);await runtime.assertReady();
     return new AcpHarness(id,isolatedCommand('codex'),async()=>unknownAllowance('Provider allowance is not read from host history or other sessions.'),
       (_command,workspace,timeoutMs,signal)=>new SbxJob(runtime,'codex').launch(workspace,timeoutMs,signal));

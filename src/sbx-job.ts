@@ -69,7 +69,7 @@ export class SbxJob {
     return this.launchPlan({template:state.template,credentialKit:state.credentialKit,kitReference:SHELL_KIT},workspace,timeoutMs,signal);
   }
   private async launchPlan(plan:CodexLaunchPlan,workspace:string,timeoutMs:number,signal:AbortSignal):Promise<ManagedSandbox> {
-    if(this.profile!=='codex')throw new Error('Adapter is not verified for credential-free execution');
+    if(this.profile!=='codex')throw new Error('Adapter has no credential-isolated runtime binding');
     if(!Number.isFinite(timeoutMs)||timeoutMs<1||timeoutMs>3_600_000)throw new Error('Task lifetime must be finite and at most one hour');
     await this.runtime.status();await assertCodexBinding(this.runtime);await assertNativeTemplate(this.runtime,plan.template);
     const kitDirectory=await assertCodexProfile(this.runtime,plan.credentialKit.digest),files=await readRuntimeFiles(workspace);signal.throwIfAborted();

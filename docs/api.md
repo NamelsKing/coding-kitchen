@@ -51,8 +51,7 @@ The invite is a team secret; never log it to a public service.
 Production ACP execution fails closed without a trusted local `SandboxLauncher`.
 Bare adapters have `executionReady === false`. `configuredHarness(id, store, mode)`
 selects only an attested credential-injection profile. Old copied-login Docker
-profiles are rejected. Cloud-only and
-unsupported profiles stay blocked. There is no public unsafe launch switch. Do not substitute
+profiles are rejected. A selected agent needs a cook-owned runtime binding. There is no public unsafe launch switch. Do not substitute
 a plain host `spawn` or a changed working directory for that boundary.
 
 The launcher is supplied by trusted local integration code, never through task
@@ -200,3 +199,41 @@ operations; overflow is summarized by `log.dropped`, invalid metadata by
 Do not add free-form task text, paths, CLI arguments or raw errors to events.
 This is best-effort content-free diagnostics, not an agent transcript or proof
 of OS confinement. Task/result data retention is separate.
+
+## Agent adapters
+
+```ts
+import { agentAdapter, discoverAgents, agentCommand, defaultHarness } from 'coding-kitchen';
+
+const definitions = await discoverAgents(); // PATH discovery; no agent is started
+const cursor = agentAdapter('cursor');       // command aliases, setup links and protocol metadata
+const command = await agentCommand('claude'); // a literal executable/args/env recipe
+const adapter = await defaultHarness('claude');
+```
+
+`agentAdapter(id)` returns an independent definition for `codex`, `claude`,
+`cursor` or `pi`. `discoverAgent(id)` and `discoverAgents()` report executable
+presence and missing requirements; they never authenticate or execute an agent.
+Command availability is separate from an application's trusted runtime binding.
+
+- Codex uses the bundled `@agentclientprotocol/codex-acp` bridge.
+- Claude Code uses bundled `@agentclientprotocol/claude-agent-acp`, with the
+  native executable supplied through `CLAUDE_CODE_EXECUTABLE`.
+- Cursor uses `agent acp`, falling back to `cursor-agent acp`. Cursor owns the
+  `cursor_login` authentication method. Its `cursor/ask_question` and
+  `cursor/create_plan` requests require application-specific handling.
+- Pi requires **both** `pi` and the separate **`pi-acp@0.0.35`** bridge from
+  [svkozak/pi-acp](https://github.com/svkozak/pi-acp). Native `pi --mode rpc`
+  speaks a different protocol. Discovery identifies command presence, not the
+  provenance or version of a locally installed executable.
+
+`AcpHarness` supplies the shared initialize/session/prompt, streamed response,
+permission, timeout and cancellation API. A trusted `SandboxLauncher` provides
+isolation and lifecycle management; constructing a command or bare adapter never
+starts work. Provider-owned authentication stays with the cook. Unknown provider
+allowance remains unknown rather than being inferred from context/token usage.
+
+`checkRequirements()` returns a read-only local checklist; `formatRequirements()`
+formats it for the terminal. `coding-kitchen doctor --json --harness pi` exposes
+that checklist through the CLI. It checks tools and a local engine, and does not
+inspect provider sign-in, run agents, install packages or grant task permissions.

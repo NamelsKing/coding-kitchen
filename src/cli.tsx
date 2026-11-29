@@ -17,6 +17,8 @@ import { CLOUD_LIMIT } from './container-runtime.js';
 import { CredentialRuntime, credentialRuntimeAttested, CREDENTIAL_RUNTIME_LIMIT } from './credential-runtime.js';
 import { verifyNativeBoundary } from './sbx-boundary.js';
 import { verifyCodexRuntime } from './sbx-verification.js';
+import {checkRequirements,formatRequirements} from './requirements.js';
+import {AGENT_IDS,type AgentId} from './agent-adapters.js';
 
 const HELP = `Coding Kitchen — private P2P tasks for your team's own coding CLIs
 
@@ -24,6 +26,7 @@ const HELP = `Coding Kitchen — private P2P tasks for your team's own coding CL
   coding-kitchen join INVITE --name COOK [--harness codex|claude|cursor|pi]
   coding-kitchen start                  Open the kitchen dashboard
   coding-kitchen status                 Read local kitchen/recipe status
+  coding-kitchen doctor [--json]        Check requirements; --harness selects one agent
   coding-kitchen invite                 Print your private team invite
   coding-kitchen runtime setup          Configure an independent sbx profile (--sbx PATH)
   coding-kitchen runtime login docker|codex   Native host-side OAuth; no token import
@@ -45,7 +48,7 @@ allowance are defaults. One kitchen per state directory. No npm publication yet.
 `;
 async function main(): Promise<void> {
   const parsed = parseArgs({ options: { state: { type: 'string' }, name: { type: 'string' }, harness: { type: 'string' },
-    help: { type: 'boolean' }, snapshot: { type: 'boolean' }, served: { type: 'boolean' }, headless: { type: 'boolean' }, version: { type: 'boolean' },
+    help: { type: 'boolean' }, json: { type: 'boolean' }, snapshot: { type: 'boolean' }, served: { type: 'boolean' }, headless: { type: 'boolean' }, version: { type: 'boolean' },
     branch: { type: 'string' }, remote: { type: 'string' }, local: { type: 'boolean' }, sbx: { type: 'string' } }, allowPositionals: true });
   const [first, value] = parsed.positionals, flags = parsed.values;
   if (flags.help) { console.log(HELP); return; }
@@ -58,6 +61,12 @@ async function main(): Promise<void> {
   }
   let command = first ?? 'start', target = value, cookName = flags.name;
   const stateRoot = flags.state ?? process.env.CODING_KITCHEN_HOME ?? join(process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share'), 'coding-kitchen');
+  if(command==='doctor'){
+    const agent=flags.harness??'codex';if(!AGENT_IDS.includes(agent as AgentId))throw Error('Unknown harness');
+    const report=await checkRequirements({agent:agent as AgentId,stateRoot,...(flags.sbx?{sbxPath:flags.sbx}:{})});
+    console.log(flags.json?JSON.stringify(report,null,2):formatRequirements(report));
+    if(!report.dependenciesPresent)process.exitCode=1;return;
+  }
   const store = new KitchenStore(stateRoot);
   let session: KitchenSession | null = null;
   store.logs.on('warning', message => { if (!session) console.error(message); });
@@ -107,6 +116,10 @@ async function main(): Promise<void> {
         saved.execution = mode as Settings['execution']; await store.saveSettings(saved); console.log(`Execution mode: ${mode}. ${mode === 'cloud-only' ? CLOUD_LIMIT : 'Only a verified, separately authenticated container can execute locally.'}`); return;
       }
       throw new Error('Use coding-kitchen runtime setup|verify|status|login docker|codex|claude|mode MODE');
+    }
+    if(!saved&&['start','create','join'].includes(command)){
+      const agent=flags.harness??'codex';if(!AGENT_IDS.includes(agent as AgentId))throw Error('Unknown harness');
+      console.log(formatRequirements(await checkRequirements({agent:agent as AgentId,stateRoot,...(flags.sbx?{sbxPath:flags.sbx}:{})})));
     }
     if (!saved && command === 'start') {
       if (!process.stdin.isTTY) { console.log(HELP); return; }

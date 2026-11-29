@@ -1,10 +1,9 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
-import { createRequire } from 'node:module';
-import { dirname, isAbsolute, join } from 'node:path';
-import { access } from 'node:fs/promises';
-import { constants } from 'node:fs';
+import { isAbsolute } from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { TASK_SCOPE } from './task-context.js';
+import {agentCommand} from './agent-adapters.js';
+export {findExecutable} from './executables.js';
 import {
   client, methods, ndJsonStream, PROTOCOL_VERSION,
   type RequestPermissionRequest, type RequestPermissionResponse,
@@ -125,6 +124,9 @@ export class AcpHarness implements Harness {
         clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
       }, { cancellationSignal: signal, stopWaitingOnCancel: true });
       if (init.protocolVersion !== PROTOCOL_VERSION) throw new Error('Harness ACP version is incompatible');
+      // Cursor requires its native authentication handshake even when its CLI
+      // already owns a login. No credential or method is supplied by task data.
+      if(this.id==='cursor')await connection.agent.request(methods.agent.authenticate,{methodId:'cursor_login'}, { cancellationSignal:signal,stopWaitingOnCancel:true });
       const session = await connection.agent.request(methods.agent.session.new, {
         cwd: managed?.cwd ?? task.cwd, mcpServers: [], systemPrompt: { mode: 'append', content: [{ type: 'text', text: TASK_SCOPE }] },
       }, { cancellationSignal: signal, stopWaitingOnCancel: true });
@@ -154,39 +156,7 @@ export class AcpHarness implements Harness {
   }
 }
 
-export async function findExecutable(name: string): Promise<string | null> {
-  for (const folder of (process.env.PATH ?? '').split(process.platform === 'win32' ? ';' : ':')) {
-    const candidate = join(folder, name);
-    try { await access(candidate, constants.X_OK); return candidate; } catch {}
-  }
-  return null;
-}
-
-function packageBin(name: string, binary: string): string {
-  const require = createRequire(import.meta.url);
-  let path: string;
-  try { path = require.resolve(`${name}/package.json`); }
-  catch { path = join(dirname(require.resolve(name)), '..', 'package.json'); }
-  return join(dirname(path), binary);
-}
-
 export async function defaultHarness(id: Exclude<HarnessId, 'custom'>): Promise<AcpHarness> {
-  if (id === 'codex') {
-    const binary = await findExecutable('codex');
-    if (!binary) throw new Error('Codex CLI is not installed or not on PATH');
-    return new AcpHarness(id, { command: process.execPath, args: [packageBin('@agentclientprotocol/codex-acp', 'dist/index.js')], env: { CODEX_PATH: binary, INITIAL_AGENT_MODE: 'workspace-write' } }, async () => (await import('./allowance.js')).readCodexAllowance(binary));
-  }
-  if (id === 'claude') {
-    const binary = await findExecutable('claude');
-    if (!binary) throw new Error('Claude Code CLI is not installed or not on PATH');
-    return new AcpHarness(id, { command: process.execPath, args: [packageBin('@agentclientprotocol/claude-agent-acp', 'dist/index.js')], env: { CLAUDE_CODE_EXECUTABLE: binary } });
-  }
-  if (id === 'cursor') {
-    const binary = await findExecutable('agent') ?? await findExecutable('cursor-agent');
-    if (!binary) throw new Error('Cursor CLI is not installed or not on PATH');
-    return new AcpHarness(id, { command: binary, args: ['acp'] });
-  }
-  const binary = await findExecutable('pi-acp');
-  if (!binary) throw new Error('Install Pi and its pi-acp bridge before selecting the Pi cook');
-  return new AcpHarness(id, { command: binary, args: [] });
+  const command=await agentCommand(id);
+  return new AcpHarness(id,command,id==='codex'?async()=>(await import('./allowance.js')).readCodexAllowance(command.env!.CODEX_PATH!):undefined);
 }
