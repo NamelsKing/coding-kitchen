@@ -138,14 +138,19 @@ export class KitchenSession extends EventEmitter {
     if (message.type === 'governance.vote') await this.recordVote(message.proposal, message.vote);
   }
   private async recordVote(proposal: Proposal, vote: Vote): Promise<void> {
-    this.membership.checkVote(proposal, vote);
     const id = digest(proposal);
+    const finalized = () => this.membership.state.epoch >= proposal.body.epoch && this.membership.history.some(item => digest(item.proposal) === id);
+    if (finalized()) return;
+    this.membership.checkVote(proposal, vote);
     const pending = this.proposals.get(id) ?? { proposal, votes: [] };
     const previous = pending.votes.find(item => item.key === vote.key);
     if (previous && previous.approve !== vote.approve) throw new Error('Cook sent contradictory membership votes');
     if (!previous) { pending.votes.push(vote); this.store.logs.record('membership.vote', { peer: vote.key, approved: vote.approve, action: proposal.body.action.type }); }
     if (!this.proposals.has(id) && this.proposals.size >= 32) throw new Error('Too many membership proposals');
     this.proposals.set(id, pending); await this.saveProposals();
+    // Local and received votes can yield to the same durable write. A valid
+    // certificate or history sync may have finalized this exact proposal.
+    if (finalized()) return;
     const majority = this.membership.state.locked ? Math.floor(this.membership.state.members.length / 2) + 1 : 1;
     if ([true, false].some(approved => pending.votes.filter(item => item.approve === approved).length >= majority)) {
       this.membership.commit(this.membership.certify(proposal, pending.votes)); await this.persist();
