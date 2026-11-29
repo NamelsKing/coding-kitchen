@@ -32,6 +32,12 @@ test('ACP permissions require a local decision and cannot become durable grants'
   assert.equal((await harness().run({ ...task, onPermission: async () => 'once' })).text, 'approved');
 });
 
+test('ACP delivers trusted project policy in the new session without host tools, MCP or parent memory environment', async () => {
+  const previous=process.env.SYNTHETIC_PERSONAL_MEMORY;process.env.SYNTHETIC_PERSONAL_MEMORY='SYNTHETIC_PARENT_ONLY';
+  try { assert.equal((await harness().run({prompt:'verify-project-privacy',cwd:process.cwd(),onEvent(){},timeoutMs:3000})).text,'project-policy-verified'); }
+  finally { if(previous===undefined)delete process.env.SYNTHETIC_PERSONAL_MEMORY;else process.env.SYNTHETIC_PERSONAL_MEMORY=previous; }
+});
+
 test('a refusal is not task completion and an uncooperative harness has a finite timeout', async () => {
   assert.equal((await harness().run({ prompt: 'refuse', cwd: process.cwd(), onEvent: () => {}, timeoutMs: 3000 })).completed, false);
   await assert.rejects(harness().run({ prompt: 'hang', cwd: process.cwd(), onEvent: () => {}, timeoutMs: 100 }), /timed out/);

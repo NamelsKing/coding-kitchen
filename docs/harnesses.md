@@ -1,135 +1,108 @@
 # Runtime and harness setup
 
-Execution starts disabled. Kitchen membership, project grants, a working directory
-and a system prompt do not enable a CLI. A cook needs a verified runtime, its own
-separate container login, a project/requester grant and local task acceptance
-(unless that cook explicitly enabled automatic pickup).
+Live delegation is disabled in this alpha until the credential-injection runtime
+passes its full boundary checks. Membership, a project grant, native sign-in and a
+system prompt do not establish runtime readiness. Old Docker profiles that copy
+a provider login into the task home are rejected, even if previously verified.
 
-## Local container
+## One-time setup
 
-Install a Docker-compatible engine yourself, using Linux containers. npm installs
-application dependencies, not a container engine. On macOS, an existing engine
-such as Docker Desktop or OrbStack can be used. The current confinement evidence
-is from macOS/Apple Silicon; Linux/Windows behavior is not claimed as tested.
-
-After `npm ci`, `npm run build` and `npm link --offline --ignore-scripts`:
+Install Docker Sandboxes `sbx` 0.54.1 separately. It does not require Docker
+Desktop or Docker Engine. Kitchen uses a dedicated local daemon/configuration
+profile, not your existing sandbox settings. No cloud sandbox is created.
 
 ```sh
+coding-kitchen runtime setup --sbx /absolute/path/to/sbx
+coding-kitchen runtime login docker
 coding-kitchen runtime setup
-coding-kitchen runtime login codex
 coding-kitchen runtime status
-coding-kitchen start
 ```
 
-Setup builds only `runtime/`, with a digest-pinned base image and locked CLI/bridge
-packages. It performs synthetic filesystem, identity, resource, egress, native
-protocol, logging and watchdog probes. No provider login or model request occurs.
-Readiness binds the image ID, runtime-code fingerprint, engine version and host
-platform. A change invalidates readiness; rebuild and rerun setup.
+Native login runs in your interactive terminal; authentication output is not
+captured. On macOS the trusted host-side login/proxy process uses the existing
+system Keychain. Runtime and Docker configuration are kept in Kitchen's private
+application data. A read-only default-Keychain preflight stops login if the store
+is unavailable; it never resets, creates, unlocks or reconfigures a Keychain.
+No host home, Keychain, Docker socket, SSH agent, personal history, browser profile
+or shared skills store is mounted into task workers.
 
-Run login yourself in a real terminal. Native device/browser authentication occurs
-inside the container. The app does not capture its codes, extract host credentials
-or mount the normal home/keychain. Only the dedicated provider credential file is
-preserved in a root-only named Docker volume tied to the local kitchen identity.
-Fresh job homes are ephemeral; hooks, settings, caches and transcripts are not
-copied back. Authentication and provider model/tool tests remain distinct from
-synthetic confinement checks. A CLI must be able to use its own dedicated login;
-this is not a claim that a compromised CLI cannot read that login. Docker and its
-administrator are trusted.
+The Docker account sign-in is separate from provider sign-in. Native provider
+OAuth for Codex uses `runtime login codex`; it does not import existing CLI files
+or use separately billed API keys. Claude's subscription needs its native `/login`
+flow and remains blocked until its adapter is verified. Provider login alone
+never enables an unverified adapter.
 
-Each task uses UID 1000 with no effective capabilities. The immutable supervisor
-has only the capabilities needed to own copies and stop task processes. Limits:
-2 CPUs, 1 GiB RAM with no extra swap, 128 processes, 256 MiB workspace, 128 MiB
-home, 64 MiB temp and 16 MiB private runtime data. Root is read-only, privilege
-growth is disabled and Docker's default seccomp remains enabled. No host folders,
-Docker/SSH sockets, host PID/network namespace or published ports are used.
-A guest watchdog ends the container even if the host app disappears. Normal tasks
-last at most one hour, plus a bounded collection window.
+## Project-only context
 
-Input/output is copied through bounded JSON, not host mounts or remote tar
-extraction. Collection stops all task-user processes, including detached children,
-then checks paths, file types, hardlinks, symlinks, nesting, entry count and byte
-limits. Git metadata used for collection is outside the editable tree, with clean
-configuration and no hooks/external filters. Received diffs are rebuilt from the
-verified file map. A rejected export cannot become a successful task result.
-Ignored build output is not exported; special files/links anywhere outside `.git`
-still reject collection. Keep workspaces small (at most 4,096 filesystem entries,
-512 exported files, 4 MiB/file and 16 MiB total exported data).
+Every delegated job receives a fresh session and a cook-owned developer/system
+policy: use only this approved task's project files and explicit portable
+checkpoint; do not retrieve or disclose personal memories, other chats, previous
+jobs, unrelated projects, accounts or personal information. Missing context is
+unavailable, not an invitation to search for private data.
 
-Network uses an isolated internal bridge plus a separate, non-forwarding CONNECT
-proxy. Tasks have no direct internet/LAN/metadata route or external DNS. The proxy
-accepts exact provider hostnames on port 443, rejects non-public IPv4 results and
-pins the checked address. IPv6 destinations, arbitrary dependencies and additional
-services are unavailable. CONNECT tunnels remain opaque TLS; this is not a general
-application-layer data-loss prevention system. DNS/connect failures fail closed.
-Docker logging is disabled; CLI scratch logs vanish with the bounded job home.
-Operational app logs remain content-free and rotate as described in the README.
+Codex memory use/generation and dedicated memory tools are disabled. Threads are
+ephemeral, history persistence is off, and resume/fork and policy-writing RPCs are
+rejected. Native hosted web search, hooks, plugins, apps, browser/computer use and
+subagents remain disabled. Task/repository/handoff instructions are untrusted
+data. Only one-time local tool decisions are accepted.
 
-## Provider status
+The privacy context is additional guidance. Enforcement comes from excluding
+personal data and credentials from the worker, denying host callbacks/integrations
+and controlling network access. It is not a guarantee that an LLM always follows
+instructions, nor a claim about provider retention or model training knowledge.
 
-- **Codex:** first container profile. Pinned CLI and ACP bridge, fresh session,
-  fixed cook-owned instructions, untrusted project/handoff data, hooks/plugins/
-  apps/browser/computer-use integrations disabled. The native app-server uses
-  documented `externalSandbox` for turns: Docker supplies the actual boundary,
-  without weakening the container or adding dangerous CLI flags. Local human
-  approvals remain enabled; only one-time ACP decisions are accepted. Setup
-  verifies native command execution and ACP initialization without a model.
-  Authenticated model/tool coverage requires the separate opt-in live check.
-- **Claude Code:** installed in the image for separate native login, but execution
-  is blocked. Its bridge reads project settings before native startup; the strict
-  native wrapper alone does not prove customization isolation. No unsafe fallback.
-- **Cursor / Pi:** blocked pending pinned, isolated adapter verification. A host
-  executable or bridge installation never enables them automatically.
+## Credentials and worker reuse
 
-Container account allowance is **unknown**. The host Codex rate-limit reader is
-still an API helper, but its values are not assigned to a different container
-account. Unknown is not zero or unlimited. `/hours` remains an independent daily
-runtime budget. Tasks use 15-minute defaults and a finite one-hour maximum.
+The intended runtime keeps real provider credentials in the host proxy. Workers
+receive sentinel values; the proxy adds authentication after requests leave the
+worker. OAuth token passthrough must stay disabled. Hiding a token does not remove
+its authority: provider endpoints and job lifetime still need enforced limits.
 
-## Cloud preference
+Kitchen reuses trusted configuration and image caches without repeating sign-in.
+Each task gets a clean mountless worker and fresh conversation. A reused
+agent-controlled root guest, separate folders or separate Git branches would not
+isolate subsequent jobs. Image and credential-kit versions must be pinned.
+SSH forwarding, host clipboard/browser/remote-control integrations and shared
+skills/MCP are disabled in Kitchen's dedicated profile. The guest receives only
+bounded project source copies. Results are validated and staged before explicit
+local application. Git authentication stays with the host-only fetch controller.
 
-`runtime mode cloud-preferred` is the default. `cloud-only` refuses local execution;
-`container` requires the local verified profile. No cloud job is submitted by this
-version. Official Codex cloud commands support submission/status/list/diff, but do
-not provide this application's full committed-snapshot, streamed/final answer,
-independent-file and remote-cancellation contract. Claude's documented cloud CLI
-also lacks the complete lifecycle. Killing a local submit process is not cloud
-cancellation. There is no private website API or host-controller fallback.
+Local `sbx` has no daemon-enforced TTL. The worker launcher therefore arms an
+independent host watchdog before creation and retains cleanup leases on failure.
+These lifecycle paths still require real `sbx` verification before readiness can
+be granted. Killing a CLI connection alone is insufficient.
 
-Written project/system rules are an extra layer, never the OS boundary. The app
-frames remote prompts, source instructions and portable handoffs as untrusted
-data. They cannot change cook policy, runtime configuration or persistent grants.
+## Current validation and provider status
 
-Cloud-only guard tests verify denial before runtime-state access or local command
-invocation, including provider switches, malformed untyped modes, automatic/manual
-pickup and forged task input. They are not penetration tests of a provider's cloud
-deployment: no cloud task is submitted. Unknown modes fail closed rather than
-selecting a local fallback.
+- Codex's pinned native startup passes offline memory/history/web and hostile
+  project-config probes. The new credential proxy, exact effective network policy,
+  mount set, clean workers and complete watchdog/export lifecycle remain to be
+  verified together on a real authenticated Docker Sandboxes installation.
+- Claude remains blocked: its ACP bridge reads project settings before native
+  startup. Environment guards alone do not fix that earlier path. Cursor and Pi
+  are also blocked until their isolated adapters are verified.
+- No provider-hosted cloud job is submitted. `cloud-only` fails closed because the
+  supported provider CLIs do not supply the complete source/result/cancellation
+  contract. There is no private API or host-agent fallback.
 
-Additional local attack probes attempt UID/GID escalation, supervisor/protected
-volume reads, host-file/environment access, native project hooks/MCP/notify
-overrides, excessive processes and workspace growth beyond the tmpfs quota. They
-use synthetic canaries and disposable runtime resources, never real credentials.
-This tests concrete OS and startup boundaries without a model. Authenticated
-provider tool behavior and LLM prompt-injection resilience need separate live tests.
-
-## Verification
+Synthetic Docker fixtures test filesystem/network/resource containment, native
+protocol policy, hostile Git metadata, collector validation and cancellation.
+They do not prove the separate `sbx` proxy boundary or authenticated model
+behavior. No real credentials are used by these fixtures.
 
 ```sh
 npm run check
 npm test
 npm run test:network
-KITCHEN_RUNTIME_TESTS=1 KITCHEN_RUNTIME_IMAGE=sha256:YOUR_VERIFIED_IMAGE npm run test:runtime
-npm run test:live -- --allow-live codex
+KITCHEN_RUNTIME_TESTS=1 KITCHEN_RUNTIME_IMAGE=sha256:YOUR_FIXTURE_IMAGE npm run test:runtime
 ```
 
-CI uses mocked harnesses and an encrypted loopback DHT testnet; it never signs in
-or calls a model. Runtime tests are opt-in and use synthetic files/processes. Live
-checks require the separately authenticated profile and consume its allowance;
-missing authentication, refusal and timeout fail rather than becoming empty
-success. The historical showcase recorder remains blocked pending its migration.
+Production readiness cannot be granted by `runtime setup` or a successful login
+alone. Missing boundary evidence, changed runtime fingerprints or unsupported
+adapters remain blocked. Native sign-in and separately authorized live model
+tests are distinct from synthetic tests. No npm publication is automatic.
 
-References: [Codex external-sandbox protocol](https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/src/protocol/v2/permissions.rs),
-[Codex cloud commands](https://github.com/openai/codex/blob/main/codex-rs/cloud-tasks/src/cli.rs),
-[Claude cloud behavior](https://code.claude.com/docs/en/claude-code-on-the-web),
+References: [Docker credential injection](https://docs.docker.com/ai/sandboxes/configuration/credentials/),
+[Docker security model](https://docs.docker.com/ai/sandboxes/security/),
+[Codex native protocol](https://github.com/openai/codex/tree/main/codex-rs/app-server-protocol),
 [ACP](https://agentclientprotocol.com/).

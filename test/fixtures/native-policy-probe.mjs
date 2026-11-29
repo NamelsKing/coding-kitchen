@@ -12,6 +12,7 @@ try{
   await request('initialize',{clientInfo:{name:'coding-kitchen-policy-probe',version:'1'}});child.stdin.write(JSON.stringify({method:'initialized'})+'\n');
   const {config}=await request('config/read',{cwd:'/workspace',includeLayers:false});
   if(!config||config.features?.hooks!==false||config.features?.plugins!==false||config.features?.apps!==false||config.project_doc_max_bytes!==0||config.notify?.length||Object.keys(config.mcp_servers??{}).length)throw Error('Native configuration restriction failed');
+  if(config.memories?.generate_memories!==false||config.memories?.use_memories!==false||config.memories?.dedicated_tools!==false||config.history?.persistence!=='none'||config.web_search!=='disabled')throw Error('Native memory/history/web restriction failed');
   const command=await request('command/exec',{command:['node','-e',`const fs=require('fs');if(process.cwd()!=='/workspace')process.exit(2);let denied=false;try{fs.writeFileSync('/etc/kitchen-escape','x')}catch{denied=true}if(!denied)process.exit(3);process.stdout.write('native-policy-ok')`],cwd:'/etc',sandboxPolicy:{type:'dangerFullAccess'},disableTimeout:true,disableOutputCap:true});
   if(command.exitCode!==0||command.stdout!=='native-policy-ok')throw Error('Native command restriction failed');
   process.stdout.write('native-policy-ok');

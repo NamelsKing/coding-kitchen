@@ -9,10 +9,11 @@ import type { PermissionGate } from './ui.js';
 import type { Screen } from './view.js';
 import { AUDIT_COMMANDS, type AuditMetadata } from './logging.js';
 import { editProjectRule, ProjectIdSchema } from './project-policy.js';
+import { ProjectSources } from './project-sources.js';
 
 export interface CommandResult { notice?: string; repository?: string | null; projectId?: string; selected?: string | null; titleShared?: boolean; destinationName?: string | null; screen?: Screen; taskMode?: 'question' | 'code' | 'files' }
 
-export const COMMAND_HELP = '/help · /config · /logs · /invite · /to COOK|auto · /accept ID · /decline ID · /claim ID · /offer ID COOK · /show ID · /cancel ID · /handoff ID · /repo PATH · /project ID · /project allow|deny KEY ID · /projects · /questions KEY on|off · /file-tasks KEY on|off · /question · /files · /export ID NEW_DIRECTORY · /hours unlimited|0–24 · /recovery manual|auto · /title TEXT · /share-title on|off · /auto on|off · /limits on|off · /harness codex|claude|cursor|pi · /admit KEY · /suggest KEY NAME · /remove KEY · /lock · /vote ID yes|no · /apply ID yes · /pr ID yes · /refresh · /usage · /quit';
+export const COMMAND_HELP = '/help · /config · /logs · /invite · /to COOK|auto · /accept ID · /decline ID · /claim ID · /offer ID COOK · /show ID · /cancel ID · /handoff ID · /use PROJECT · /sync [PROJECT] · /repo PATH · /project ID · /project allow|deny KEY ID · /projects · /questions KEY on|off · /file-tasks KEY on|off · /question · /files · /export ID NEW_DIRECTORY · /hours unlimited|0–24 · /recovery manual|auto · /title TEXT · /share-title on|off · /auto on|off · /limits on|off · /harness codex|claude|cursor|pi · /admit KEY · /suggest KEY NAME · /remove KEY · /lock · /vote ID yes|no · /apply ID yes · /pr ID yes · /refresh · /usage · /quit';
 export function uniqueId(prefix: string | undefined, ids: Iterable<string>): string {
   if (!prefix || prefix.length < 4) throw new Error('Use at least four characters of the displayed ID/key');
   const matches = [...ids].filter(id => id.startsWith(prefix));
@@ -40,6 +41,15 @@ export function commandHandler(session: KitchenSession, gate: PermissionGate, qu
       return { destinationName: name, notice: `Next tasks go to ${name}. Use /to auto for automatic selection.` };
     }
     if (command === '/help') return { screen: 'help', notice: 'Keyboard controls and commands.' };
+    if (command === '/use') {
+      const project = await new ProjectSources(session.store).get(args[0] ?? '');
+      repository = project.directory; projectId = project.id; files = false;
+      return { repository, projectId, taskMode: 'code', notice: `Using ${project.id}; source is refreshed before each new task. Host working tree is unchanged.` };
+    }
+    if (command === '/sync') {
+      const result = await new ProjectSources(session.store).sync(args[0] ?? projectId ?? '');
+      return { notice: `${result.project.id}: ${result.base}. Existing tasks keep their original base.` };
+    }
     if (command === '/projects') return { notice: engine.projectPolicy.rules.length ? engine.projectPolicy.rules.map(rule => `${rule.requester.slice(0, 8)}: code [${rule.projects.join(', ') || 'none'}], questions ${rule.questions ? 'on' : 'off'}, files ${rule.files ? 'on' : 'off'}`).join(' · ') : 'No incoming grants. /project allow KEY ID · /questions KEY on · /file-tasks KEY on. Membership alone never grants work.' };
     if (command === '/project') {
       if (args.length === 1 && !['allow', 'deny'].includes(args[0]!)) { projectId = ProjectIdSchema.parse(args[0]); return { projectId, notice: `Outgoing Code project: ${projectId}. This does not grant any cook access.` }; }

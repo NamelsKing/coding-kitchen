@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { randomUUID, randomInt, createHash } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 import type { RequestPermissionRequest } from '@agentclientprotocol/sdk';
@@ -16,6 +16,7 @@ import { readArtifact, stageArtifact } from './artifacts.js';
 import { collectFiles, createFilesWorkspace, readFilesArtifact, stageFiles } from './files.js';
 import { Worktime } from './worktime.js';
 import { scopedTask } from './task-context.js';
+import { ProjectSources } from './project-sources.js';
 import { ProjectIdSchema, ProjectPolicySchema, denyAllProjects, hasProjectGrants, projectAllowed, type ProjectPolicy } from './project-policy.js';
 
 export interface TaskNetwork extends EventEmitter {
@@ -382,7 +383,10 @@ export class TaskEngine extends EventEmitter {
       ...(options.repository ? { repository: options.repository } : {}) });
     if (options.repository) task.projectId = options.projectId!;
     if (options.repository) {
-      const snapshot = await sourceSnapshot(options.repository, task.id); task.baseCommit = snapshot.base;
+      const sources = new ProjectSources(this.store);
+      const registered = (await sources.list()).find(project => project.id === task.projectId);
+      if (registered && registered.directory !== await realpath(options.repository)) throw new Error('The selected directory does not match the locally pinned project');
+      const snapshot = registered ? await sources.snapshot(registered.id, task.id) : await sourceSnapshot(options.repository, task.id); task.baseCommit = snapshot.base;
       task.sourcePath = join(await this.directory(task), 'source.tar'); await writeFile(task.sourcePath, snapshot.bytes, { flag: 'wx', mode: 0o600 });
     }
     this.tasks.set(task.id, task); await this.persist(); await this.status(task);

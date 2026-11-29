@@ -26,6 +26,14 @@ export async function cleanBase(repository: string, expected?: string): Promise<
 
 export async function sourceSnapshot(repository: string, taskId: string): Promise<{ bytes: Buffer; base: string; paths: string[] }> {
   const base = await cleanBase(repository);
+  const snapshot = await committedSnapshot(repository, base, taskId);
+  await cleanBase(repository, base);
+  return snapshot;
+}
+
+/** Read immutable blobs only; no checkout, filters, hooks or host branch changes. */
+export async function committedSnapshot(repository: string, base: string, taskId: string): Promise<{ bytes: Buffer; base: string; paths: string[] }> {
+  if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base)) throw new Error('Invalid committed source base');
   const entries = (await git(repository, ['ls-tree', '-rz', '--full-tree', base])).toString('utf8').split('\0').filter(Boolean);
   if (entries.length > MAX_ARTIFACT_FILES) throw new Error(`Snapshot exceeds ${MAX_ARTIFACT_FILES} files; select a smaller repository`);
   const files: ChangeFile[] = [];
@@ -40,8 +48,6 @@ export async function sourceSnapshot(repository: string, taskId: string): Promis
     if (total > MAX_ARTIFACT_BYTES - MAX_ARTIFACT_FILES * 1024 - 65_536) throw new Error('Snapshot exceeds total size limit');
     files.push({ path: name, bytes: await git(repository, ['cat-file', 'blob', match[2]!]), executable: match[1] === '100755' });
   }
-  // Recheck after reading to detect a concurrent branch/worktree change.
-  await cleanBase(repository, base);
   return { bytes: await packChanges({ taskId, baseCommit: base, comment: 'Committed source snapshot', patch: Buffer.alloc(0), files }), base, paths: files.map(file => file.path) };
 }
 

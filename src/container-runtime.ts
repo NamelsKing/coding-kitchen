@@ -21,10 +21,11 @@ export const PROVIDER_DOMAINS: Record<RuntimeProfile, readonly string[]> = {
   claude: ['api.anthropic.com', 'claude.ai', 'platform.claude.com', 'auth.anthropic.com'],
 };
 export const CLOUD_LIMIT = 'Cloud-only blocked: documented provider CLIs lack the complete snapshot, final answer/artifact and remote cancellation contract. No cloud job was submitted.';
+export const LEGACY_CREDENTIAL_LIMIT = 'Live execution disabled: the legacy Docker profile exposes its copied session login to task tools. Configure a verified host credential-injection runtime; old readiness/login records cannot authorize execution.';
 export async function runtimeFingerprint(): Promise<string> {
   const hash = createHash('sha256');
   for (const name of ['Dockerfile', '.dockerignore', 'package.json', 'package-lock.json', 'controller.mjs', 'proxy.mjs', 'scope.txt', 'claude-restricted', 'codex-contained.mjs', 'native-probe.mjs']) hash.update(await readFile(new URL(name, new URL('../runtime/', import.meta.url))));
-  for (const name of ['container-runtime', 'runtime-check', 'runtime-files', 'harness', 'task-context', 'session']) hash.update(await readFile(new URL(`./${name}.js`, import.meta.url)).catch(() => readFile(new URL(`./${name}.ts`, import.meta.url))));
+  for (const name of ['container-runtime', 'credential-runtime', 'sbx-job', 'runtime-watchdog', 'project-sources', 'workspace', 'engine', 'project-policy', 'store', 'runtime-check', 'runtime-files', 'harness', 'task-context', 'session']) hash.update(await readFile(new URL(`./${name}.js`, import.meta.url)).catch(() => readFile(new URL(`./${name}.ts`, import.meta.url))));
   return hash.digest('hex');
 }
 const label = 'io.coding-kitchen.runtime=1';
@@ -79,10 +80,12 @@ export function isolatedCommand(profile: RuntimeProfile): AcpCommand {
     CODEX_PATH: '/opt/kitchen/codex-contained.mjs', INITIAL_AGENT_MODE: 'workspace-write',
     CODEX_CONFIG: JSON.stringify({ approval_policy: 'untrusted', sandbox_mode: 'workspace-write', notify: [],
       developer_instructions: TASK_SCOPE, projects: { '/workspace': { trust_level: 'untrusted' } },
+      memories: { generate_memories: false, use_memories: false, dedicated_tools: false }, history: { persistence: 'none' }, web_search: 'disabled',
       features: Object.fromEntries(['hooks', 'plugins', 'apps', 'browser_use', 'browser_use_external', 'computer_use', 'in_app_browser', 'multi_agent', 'multi_agent_v2', 'remote_plugin'].map(key => [key, false])) }),
   } };
   // The bridge's CLI wrapper adds immutable settings flags, including no project/user settings.
-  return { command: 'node', args: ['/opt/kitchen/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js'], env: { CLAUDE_CODE_EXECUTABLE: '/opt/kitchen/claude-restricted', NO_BROWSER: '1' } };
+  return { command: 'node', args: ['/opt/kitchen/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js'], env: { CLAUDE_CODE_EXECUTABLE: '/opt/kitchen/claude-restricted', NO_BROWSER: '1',
+    CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1', CLAUDE_CODE_DISABLE_POLICY_SKILLS: '1', CLAUDE_CODE_SKIP_PROMPT_HISTORY: '1', CLAUDE_CODE_SIMPLE: '1' } };
 }
 
 export class ContainerJob {
@@ -123,6 +126,7 @@ export class ContainerJob {
     if(failed)throw new Error('Isolated runtime cleanup incomplete; the fixed guest watchdog remains the lifetime bound');
   }
   async launch(workspace: string, timeoutMs: number, signal: AbortSignal): Promise<ManagedSandbox> {
+    if (this.volume || this.profile) throw new Error(LEGACY_CREDENTIAL_LIMIT);
     const files = await readRuntimeFiles(workspace); signal.throwIfAborted();
     await this.start();
     try {
@@ -143,23 +147,7 @@ export class ContainerJob {
 }
 
 export async function isolatedLogin(state: RuntimeState, owner: string, profile: RuntimeProfile): Promise<void> {
-  await runtimeReady(state);
-  if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('Run login yourself in an interactive terminal; codes are not captured');
-  const volume = authVolume(owner, profile);
-  await docker(['volume', 'create', '--label', label, volume]);
-  const job = new ContainerJob(state.image, 900, profile, volume);
-  try {
-    await job.start(); await job.seed([]);
-    const args = profile === 'codex' ? ['codex', '-c', 'cli_auth_credentials_store="file"', 'login', '--device-auth'] : ['claude', 'auth', 'login'];
-    await new Promise<void>((resolve, reject) => {
-      const child = spawn('docker', ['exec', '-it', '--user', '1000:1000', '--workdir', '/workspace', job.name, ...args], { stdio: 'inherit', env: cleanEnv() });
-      child.on('error', () => reject(new Error('Isolated sign-in could not start')));
-      child.on('exit', code => code === 0 ? resolve() : reject(new Error('Isolated sign-in did not finish')));
-    });
-    // Verify with the native CLI, discarding all output, before preserving auth.
-    await job.exec(profile === 'codex' ? ['codex', 'login', 'status'] : ['claude', 'auth', 'status']);
-    await job.exec(['node', '/opt/kitchen/controller.mjs', 'save-auth'], '0');
-  } finally { await job.destroy(); }
+  throw new Error(LEGACY_CREDENTIAL_LIMIT);
 }
 
 export async function setupImage(): Promise<{ image: string; fingerprint: string }> {

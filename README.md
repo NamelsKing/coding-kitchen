@@ -14,12 +14,12 @@ coding tasks through their own coding CLI accounts.
 The accepting teammate runs the task; you receive the streamed answer and, for
 code, a verified change archive to review and test locally.
 
-**Early alpha. Execution is denied by default.** The first local runtime profile
-is Codex in a hardened Docker container with a separate login. Each cook must
-verify the runtime and approve requester/project permissions before accepting work.
-Claude, Cursor and Pi remain blocked pending their isolation checks. Cloud is
-preferred, but the documented cloud CLIs lack the complete result, artifact and
-cancellation contract needed here; cloud-only mode fails closed.
+**Early alpha. Live execution is currently blocked.** Kitchen is integrating a
+host-side credential proxy so delegated tools never receive a reusable provider
+login. Project/context and offline confinement checks are implemented; the new
+proxy runtime still requires its end-to-end verification. Old container login
+records cannot enable work. Claude, Cursor and Pi remain blocked pending their
+adapter checks. Cloud-only mode also fails closed.
 
 No account sharing, hosted task server or shared GitHub credentials.
 This delegates work to a teammate's CLI; it does not move credits between accounts.
@@ -34,11 +34,11 @@ recording predates the mandatory live-execution gate above.
 
 ## Run
 
-Requires Node **22.20+**, npm and Git. Local execution also needs an installed,
-running Docker-compatible engine using Linux containers. npm cannot install that
-engine. The image pins its own CLIs; your host CLI login is never mounted.
-Container confinement has been exercised on macOS/Apple Silicon. Other hosts must
-pass setup probes and still need platform validation.
+Requires Node **22.20+**, npm and Git. The credential runtime integration targets
+Docker Sandboxes **0.54.1**, a separate `sbx` installation; npm does not install it.
+Offline Docker fixtures additionally need a Docker-compatible Linux engine.
+Current native verification is on macOS/Apple Silicon; other platforms are not
+yet verified.
 
 ```sh
 git clone https://github.com/NamelsKing/coding-kitchen.git
@@ -54,7 +54,9 @@ Create a kitchen, then start it:
 ```sh
 coding-kitchen create "Small Team" --name Alex --harness codex
 coding-kitchen runtime setup
-coding-kitchen runtime login codex
+coding-kitchen runtime login docker
+coding-kitchen runtime setup
+coding-kitchen runtime status
 coding-kitchen start
 ```
 
@@ -70,14 +72,31 @@ link installs `coding-kitchen` on PATH; `kitchen` remains a compatible alias.
 Keep the checkout in place while using the link. This package has not
 been published to npm; there is no `npx` install or automatic publishing workflow.
 
-Run `runtime login` yourself in an interactive terminal: sign-in stays in a
-dedicated container and login codes are not captured by the app. Setup checks
-synthetic filesystem, identity, network, resource, logging, native protocol and
-watchdog probes; it never calls a model. Engine/image/runtime changes invalidate
-readiness. `runtime status` explains the current gate. Choose policy with
-`runtime mode cloud-only|cloud-preferred|container`. Cloud-preferred selects a
-ready container before submission; it never retries an uncertain cloud job locally.
-See [runtime setup and limits](docs/harnesses.md).
+Use `runtime setup --sbx /absolute/path/to/sbx` if it is not on PATH. Run native
+login yourself in an interactive terminal; Kitchen does not capture login codes
+or import your existing CLI authentication. On macOS, the trusted host proxy uses
+the existing system Keychain; Kitchen never resets it. Runtime/Docker settings
+remain separate, and no host home or credential store is mounted into a task.
+Setup alone does not enable execution. See [runtime setup and limits](docs/harnesses.md).
+
+## Register a project once
+
+```sh
+coding-kitchen project add parser /absolute/path/to/parser --branch main
+coding-kitchen project list
+coding-kitchen project sync parser
+```
+
+The pinned remote defaults to `origin`; choose another with `--remote NAME`.
+Use `--local` to work from the committed local branch without a network fetch.
+In the dashboard, `/use parser` selects the registered source for outgoing tasks.
+New tasks fetch the pinned branch into private metadata and receive an exact
+committed snapshot. Your working branch and uncommitted files stay untouched.
+No Git credentials, SSH-agent socket, original `.git`, hooks or untracked files
+are sent to a cook. Existing tasks and handoffs keep their original base.
+Registration does not grant incoming work; requester/project permissions remain
+separate. `/sync parser` refreshes explicitly, and `project remove parser` removes
+the registration without deleting the original repository or staged results.
 
 ## Cook together
 

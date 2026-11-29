@@ -8,12 +8,13 @@ import { render, renderToString } from 'ink';
 import { KitchenStore, type Settings } from './store.js';
 import { createInvite, decodeInvite, encodeInvite } from './membership.js';
 import { configuredHarness, KitchenSession } from './session.js';
+import { ProjectSources } from './project-sources.js';
 import { Dashboard, LiveDashboard, PermissionGate } from './ui.js';
 import { demoView } from './demo.js';
 import { commandHandler } from './commands.js';
 import { terminalText } from './harness.js';
-import { runtimeReady, setupImage, isolatedLogin, RuntimeProfile, CLOUD_LIMIT } from './container-runtime.js';
-import { verifyRuntimeImage } from './runtime-check.js';
+import { CLOUD_LIMIT } from './container-runtime.js';
+import { CredentialRuntime, credentialRuntimeAttested, CREDENTIAL_RUNTIME_LIMIT } from './credential-runtime.js';
 
 const HELP = `Coding Kitchen — private P2P tasks for your team's own coding CLIs
 
@@ -22,10 +23,13 @@ const HELP = `Coding Kitchen — private P2P tasks for your team's own coding CL
   coding-kitchen start                  Open the kitchen dashboard
   coding-kitchen status                 Read local kitchen/recipe status
   coding-kitchen invite                 Print your private team invite
-  coding-kitchen runtime setup          Build and prove the local container boundary
-  coding-kitchen runtime login codex     Separate native sign-in inside the container
+  coding-kitchen runtime setup          Configure an independent sbx profile (--sbx PATH)
+  coding-kitchen runtime login docker|codex   Native host-side OAuth; no token import
   coding-kitchen runtime status         Report runtime and cloud adapter capability
   coding-kitchen runtime mode MODE      cloud-preferred (default), cloud-only, container
+  coding-kitchen project add ID PATH    Pin a project once (--branch REF, --remote NAME)
+  coding-kitchen project add ID PATH --local   Committed local source; no network fetch
+  coding-kitchen project list|sync|remove [ID]  Manage approved sources; never push
   coding-kitchen demo [--snapshot] [--served]   Mock dashboard; no network/model
 
   --state PATH   Separate identity/config directory (default: user data directory)
@@ -37,7 +41,8 @@ allowance are defaults. One kitchen per state directory. No npm publication yet.
 `;
 async function main(): Promise<void> {
   const parsed = parseArgs({ options: { state: { type: 'string' }, name: { type: 'string' }, harness: { type: 'string' },
-    help: { type: 'boolean' }, snapshot: { type: 'boolean' }, served: { type: 'boolean' }, headless: { type: 'boolean' }, version: { type: 'boolean' } }, allowPositionals: true });
+    help: { type: 'boolean' }, snapshot: { type: 'boolean' }, served: { type: 'boolean' }, headless: { type: 'boolean' }, version: { type: 'boolean' },
+    branch: { type: 'string' }, remote: { type: 'string' }, local: { type: 'boolean' }, sbx: { type: 'string' } }, allowPositionals: true });
   const [first, value] = parsed.positionals, flags = parsed.values;
   if (flags.help) { console.log(HELP); return; }
   if (flags.version) { console.log('0.1.0'); return; }
@@ -52,33 +57,45 @@ async function main(): Promise<void> {
   const store = new KitchenStore(stateRoot);
   let session: KitchenSession | null = null;
   store.logs.on('warning', message => { if (!session) console.error(message); });
-  const readOnly = ['status', 'invite'].includes(command) || command==='runtime' && target==='status';
+  const readOnly = ['status', 'invite'].includes(command) || command==='runtime' && target==='status' || command === 'project' && target === 'list';
   await store.open(!readOnly);
   try {
     let saved = await store.settings();
+    if (command === 'project') {
+      const sources = new ProjectSources(store), id = parsed.positionals[2];
+      if (target === 'list') { console.log(JSON.stringify(await sources.list(), null, 2)); return; }
+      if (!id) throw new Error('Provide a local project ID');
+      if (target === 'add') {
+        const path = parsed.positionals[3]; if (!path) throw new Error('Provide the repository root');
+        const project = await sources.add(id, resolve(path), { ...(flags.branch ? { branch: flags.branch } : {}), ...(flags.remote ? { remoteName: flags.remote } : {}), ...(flags.local ? { local: true } : {}) });
+        console.log(`Pinned ${project.id}. ${project.autoRefresh ? 'New tasks fetch its approved branch automatically.' : 'New tasks use its committed local branch.'} Incoming requester grants remain separate.`); return;
+      }
+      if (target === 'sync') { const result = await sources.sync(id); console.log(`${id}: ${result.base}. Host working tree unchanged.`); return; }
+      if (target === 'remove') { await sources.remove(id); console.log(`Removed project ${id}. Existing task bases and staged results remain unchanged.`); return; }
+      throw new Error('Use project add|list|sync|remove');
+    }
     if (command === 'runtime') {
       if (target === 'setup') {
-        console.log('Building the isolated image and running synthetic confinement probes; no provider sign-in or model task.');
-        const image = await setupImage(); const proof = await verifyRuntimeImage(image.image, image.fingerprint);
-        await store.save('runtime.json', proof); console.log('Runtime verified. Run coding-kitchen runtime login codex for a separate container login.'); return;
+        const runtime=await CredentialRuntime.open(store,flags.sbx), state=await runtime.setup();
+        console.log(`Independent credential runtime: ${state.stage}. No task or provider login was started.`);
+        console.log(state.stage==='needs-docker-login'?'Run coding-kitchen runtime login docker, then runtime setup again.':CREDENTIAL_RUNTIME_LIMIT);return;
       }
       if (target === 'status') {
-        try { const proof = await runtimeReady(await store.read('runtime.json')); console.log(JSON.stringify({ image: proof.image, verifiedAt: proof.verifiedAt, authenticated: proof.authenticated, mode: saved?.execution ?? 'cloud-preferred' }, null, 2)); }
-        catch { console.log('Container runtime is not ready. Run coding-kitchen runtime setup.'); }
+        try { const state=await (await CredentialRuntime.open(store)).status();console.log(JSON.stringify({backend:state.backend,version:state.versionString,stage:state.stage,ready:credentialRuntimeAttested(state),checks:state.checks},null,2)); }
+        catch { console.log(CREDENTIAL_RUNTIME_LIMIT); }
         console.log(CLOUD_LIMIT); return;
       }
       if (target === 'login') {
-        const profile = RuntimeProfile.parse(parsed.positionals[2]);
-        const proof = await runtimeReady(await store.read('runtime.json'));
-        await isolatedLogin(proof, store.identity.key, profile);
-        proof.authenticated[profile] = true; await store.save('runtime.json', proof); console.log(`Separate ${profile} login verified. Normal host login was not mounted.`); return;
+        const profile=parsed.positionals[2];if(!['docker','codex','claude'].includes(profile??''))throw new Error('Choose docker, codex or claude');
+        await (await CredentialRuntime.open(store,flags.sbx)).login(profile as 'docker'|'codex'|'claude');
+        console.log('Native sign-in finished. Runtime boundary verification is still required; no task was launched.');return;
       }
       if (target === 'mode') {
         const mode = parsed.positionals[2];
         if (!saved || !['cloud-preferred', 'cloud-only', 'container'].includes(mode ?? '')) throw new Error('Create/join a kitchen and select cloud-preferred, cloud-only or container');
         saved.execution = mode as Settings['execution']; await store.saveSettings(saved); console.log(`Execution mode: ${mode}. ${mode === 'cloud-only' ? CLOUD_LIMIT : 'Only a verified, separately authenticated container can execute locally.'}`); return;
       }
-      throw new Error('Use coding-kitchen runtime setup|status|login codex|mode MODE');
+      throw new Error('Use coding-kitchen runtime setup|status|login docker|codex|claude|mode MODE');
     }
     if (!saved && command === 'start') {
       if (!process.stdin.isTTY) { console.log(HELP); return; }

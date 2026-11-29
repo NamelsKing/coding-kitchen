@@ -5,7 +5,10 @@ import { Membership, ProposalSchema, VoteSchema, type Proposal, type Vote, type 
 import { KitchenNetwork, type NetworkOptions, type PublicControl } from './network.js';
 import { KitchenStore, type Settings } from './store.js';
 import { AcpHarness, unknownAllowance, type Harness } from './harness.js';
-import { ContainerJob, RuntimeProfile, runtimeReady, authVolume, CLOUD_LIMIT, isolatedCommand } from './container-runtime.js';
+import { CLOUD_LIMIT } from './container-runtime.js';
+import { CredentialRuntime, CREDENTIAL_RUNTIME_LIMIT } from './credential-runtime.js';
+import { SbxJob } from './sbx-job.js';
+import { isolatedCommand } from './container-runtime.js';
 import { TaskEngine, type EngineOptions } from './engine.js';
 import { ProjectPolicySchema, denyAllProjects, type ProjectPolicy } from './project-policy.js';
 
@@ -134,15 +137,10 @@ export async function configuredHarness(id: Settings['harness'], store?: Kitchen
     if (typeof mode !== 'string' || !['cloud-preferred', 'cloud-only', 'container'].includes(mode)) throw new Error('Unsupported execution mode; execution disabled');
     if (mode === 'cloud-only') throw new Error(CLOUD_LIMIT);
     if (!store) throw new Error('Execution disabled: configure and verify the isolated runtime first');
-    const profile = RuntimeProfile.safeParse(id);
-    if (!profile.success) throw new Error(`${id} remains blocked pending a verified container adapter`);
-    const state = await runtimeReady(await store.read('runtime.json'));
-    if (!state.authenticated[profile.data]) throw new Error(`Run coding-kitchen runtime login ${id} in your terminal for its separate container account`);
-    // Claude's bridge reads project settings before native startup. Keep it blocked
-    // until that additional path has a verified strict-source configuration.
-    if (id === 'claude') throw new Error('Claude container adapter remains blocked pending bridge customization isolation tests');
-    return new AcpHarness(id, isolatedCommand(profile.data), async () => unknownAllowance('Container account allowance is unknown; host account quotas are not reused.'),
-      (_command, workspace, timeoutMs, signal) => new ContainerJob(state.image, Math.min(3900, Math.ceil(timeoutMs / 1000) + 45), profile.data, authVolume(store.identity.key, profile.data)).launch(workspace, timeoutMs, signal));
+    if(id!=='codex')throw new Error(`${id} remains blocked pending its credential-free project-only adapter verification`);
+    const runtime=await CredentialRuntime.open(store);await runtime.assertReady();
+    return new AcpHarness(id,isolatedCommand('codex'),async()=>unknownAllowance('Provider allowance is not read from host history or other sessions.'),
+      (_command,workspace,timeoutMs,signal)=>new SbxJob(runtime,'codex').launch(workspace,timeoutMs,signal));
   }
   catch (error) {
     const message = (error as Error).message;

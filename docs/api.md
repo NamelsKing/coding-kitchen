@@ -50,7 +50,8 @@ The invite is a team secret; never log it to a public service.
 
 Production ACP execution fails closed without a trusted local `SandboxLauncher`.
 Bare adapters have `executionReady === false`. `configuredHarness(id, store, mode)`
-selects only a verified, separately authenticated container profile. Cloud-only and
+selects only an attested credential-injection profile. Old copied-login Docker
+profiles are rejected. Cloud-only and
 unsupported profiles stay blocked. There is no public unsafe launch switch. Do not substitute
 a plain host `spawn` or a changed working directory for that boundary.
 
@@ -62,6 +63,20 @@ task process, collects verified files and removes the runtime. ACP awaits it bef
 returning or completing cancellation. Killing docker-exec alone is insufficient.
 Runtime inputs must be private copied task workspaces, not normal Git checkouts;
 use `TaskEngine` to prepare Code snapshots and retain their trusted metadata.
+
+`ProjectSources(store)` manages locally approved source registrations through
+`add(id, directory, options)`, `list()`, `get(id)`, `sync(id)`, `snapshot(id, taskId)`
+and `remove(id)`. Options are `branch`, `remoteName` (default `origin`) and `local`
+(no network). Registered outgoing Code tasks automatically use this source. The
+host-only fetch controller accepts no peer-selected paths, remote URLs or Git
+commands, and never merges into the original checkout. `snapshot` returns bounded
+committed bytes and their exact base; a failed refresh rejects the new task.
+
+Each ACP run creates a new session with trusted project-only system context and
+no host filesystem/terminal callbacks or MCP servers. Native Codex threads are
+ephemeral, do not save prompt history, and disable memory use/generation and web
+search. Resume/fork and policy-writing requests are rejected. These instructions
+supplement runtime isolation; they do not establish model-level secrecy on their own.
 
 Any `Harness` implements `id`, `run(task)` and `allowance()`. The interface makes
 provider execution mockable without a provider login. Unknown allowance has an

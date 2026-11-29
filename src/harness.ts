@@ -4,6 +4,7 @@ import { dirname, isAbsolute, join } from 'node:path';
 import { access } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { Readable, Writable } from 'node:stream';
+import { TASK_SCOPE } from './task-context.js';
 import {
   client, methods, ndJsonStream, PROTOCOL_VERSION,
   type RequestPermissionRequest, type RequestPermissionResponse,
@@ -124,7 +125,9 @@ export class AcpHarness implements Harness {
         clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
       }, { cancellationSignal: signal, stopWaitingOnCancel: true });
       if (init.protocolVersion !== PROTOCOL_VERSION) throw new Error('Harness ACP version is incompatible');
-      const session = await connection.agent.request(methods.agent.session.new, { cwd: managed?.cwd ?? task.cwd, mcpServers: [] }, { cancellationSignal: signal, stopWaitingOnCancel: true });
+      const session = await connection.agent.request(methods.agent.session.new, {
+        cwd: managed?.cwd ?? task.cwd, mcpServers: [], systemPrompt: { mode: 'append', content: [{ type: 'text', text: TASK_SCOPE }] },
+      }, { cancellationSignal: signal, stopWaitingOnCancel: true });
       const result = await connection.agent.request(methods.agent.session.prompt, {
         sessionId: session.sessionId, prompt: [{ type: 'text', text: task.prompt }],
       }, { cancellationSignal: signal, stopWaitingOnCancel: true });
