@@ -37,7 +37,10 @@ console.log(recipe.id);
 `engine.submit(prompt, { repository, projectId, kind, worker, title, shareTitle, timeoutMs })`
 creates a question, committed-source Code task, or independent `kind: "files"` task. `offer`, `accept`, `decline`,
 `claim`, `cancel`, `handoff`, `followup(id, prompt)` and `closeRecipe(id)` mirror the dashboard. `tasks` holds private local
-recipes; `statuses` holds only public-within-kitchen metadata. Listen for `change`,
+recipes. The `statuses` map exposes claimable announcements. Pass its exact key to `claim(key)`
+to select both the recipe and its authenticated requester. A bare recipe UUID also works when
+only one requester advertises it. Durable local recipes use the UUID alone, so a cook can retain
+work from only one requester for a given UUID. Listen for `change`,
 `offered`, `finished`, `checkpoint` and `notice` events.
 
 `KitchenSession` creates numbered, open recipes by default. `TaskEngine` callers

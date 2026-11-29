@@ -27,3 +27,24 @@ test('PR preparation does not activate configured filters and commits the exact 
     assert.equal((await git(repo, ['branch', '--show-current'])).toString().trim(), 'kitchen/fixture');
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test('PR preparation preserves unrelated staged content and includes explicitly selected ignored additions', async () => {
+  const scratch = join(tmpdir(), 'codex-scratch', 'coding-kitchen'); await mkdir(scratch, { recursive: true });
+  const root = await mkdtemp(join(scratch, 'pr-index-'));
+  try {
+    await git(root, ['init', '--quiet']); await git(root, ['config', 'user.name', 'Fixture']); await git(root, ['config', 'user.email', 'fixture@localhost']);
+    await writeFile(join(root, '.gitignore'), 'generated.txt\n'); await writeFile(join(root, 'other.txt'), 'base\n');
+    await git(root, ['add', '.']); await git(root, ['commit', '--quiet', '-m', 'base']);
+    const base = (await git(root, ['rev-parse', 'HEAD'])).toString().trim();
+    await writeFile(join(root, 'other.txt'), 'unrelated staged edit\n'); await git(root, ['add', 'other.txt']); await writeFile(join(root, 'other.txt'), 'base\n');
+    await writeFile(join(root, 'selected.txt'), 'wanted\n');
+    await assert.rejects(preparePullRequest(root, { branch: 'kitchen/reject', title: 'Rejected', paths: ['selected.txt'], expectedBase: base }), /Unrelated changes/);
+    assert.equal((await git(root, ['show', ':other.txt'])).toString(), 'unrelated staged edit\n');
+    assert.equal((await git(root, ['rev-parse', 'HEAD'])).toString().trim(), base);
+    await git(root, ['reset', '--hard', '--quiet', 'HEAD']); await rm(join(root, 'selected.txt'));
+    await writeFile(join(root, 'generated.txt'), 'explicitly selected\n');
+    await preparePullRequest(root, { branch: 'kitchen/ignored', title: 'Selected files', paths: ['generated.txt'], expectedBase: base });
+    assert.equal((await git(root, ['show', 'HEAD:generated.txt'])).toString(), 'explicitly selected\n');
+    assert.equal((await git(root, ['show', 'HEAD:other.txt'])).toString(), 'base\n');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

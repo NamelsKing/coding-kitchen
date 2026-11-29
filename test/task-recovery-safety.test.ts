@@ -25,9 +25,9 @@ test('an explicit offline recipient is reserved at first publication and after r
     const record = await s.stores[0]!.read(`recipe-${task.id}.json`) as typeof task;
     assert.equal(record.worker, intended.key);
     assert.equal(task.state, 'queued');
-    await until(() => other.statuses.has(task.id));
-    assert.equal(other.statuses.get(task.id)!.worker, intended.key);
-    await other.claim(task.id);
+    assert.equal(other.statuses.size, 0);
+    await assert.rejects(other.claim(task.id), /not available/);
+    await s.nets[2]!.send(chief.key, { type: 'task.claim', taskId: task.id, attempt: task.attempt });
     await chief.checkHealth();
     assert.ok(s.notices.some(message => message.includes('reserved')));
     assert.equal(task.worker, intended.key);

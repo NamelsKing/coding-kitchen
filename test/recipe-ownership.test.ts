@@ -8,6 +8,8 @@ import { TaskEngine } from '../src/engine.js';
 import type { KitchenSession } from '../src/session.js';
 import { KitchenStore } from '../src/store.js';
 import { PermissionGate } from '../src/ui.js';
+import { sessionView } from '../src/view.js';
+import { initialNavigation, navigate } from '../src/navigation.js';
 import { git } from '../src/workspace.js';
 import { setup, until } from './support/engine.js';
 
@@ -117,10 +119,47 @@ test('queued statuses retain sender fairness, expire and disappear on completion
     const independent = status(other.key);
     let newest;
     for (let i = 0; i < 1100; i++) newest = status(chief.key);
-    assert.equal(cook.statuses.size, 65); assert.ok(cook.statuses.has(independent)); assert.ok(cook.statuses.has(newest!));
-    status(chief.key, independent, 'done'); assert.ok(cook.statuses.has(independent));
-    status(chief.key, newest, 'done'); assert.ok(!cook.statuses.has(newest!));
-    network.emit('disconnected', chief.key); assert.deepEqual([...cook.statuses.keys()], [independent]);
+    const independentKey = `${independent}@${other.key}`, newestKey = `${newest}@${chief.key}`;
+    assert.equal(cook.statuses.size, 65); assert.ok(cook.statuses.has(independentKey)); assert.ok(cook.statuses.has(newestKey));
+    status(chief.key, independent, 'done'); assert.ok(cook.statuses.has(independentKey));
+    status(chief.key, newest, 'done'); assert.ok(!cook.statuses.has(newestKey));
+    network.emit('disconnected', chief.key); assert.deepEqual([...cook.statuses.keys()], [independentKey]);
     now += 5 * 60_000 + 1; await cook.checkHealth(); assert.equal(cook.statuses.size, 0);
+  } finally { await fixture.close(); }
+});
+
+test('reserved statuses never consume discovery slots and colliding requester IDs remain independently claimable', async () => {
+  const fixture = await setup(async () => answer);
+  const chief = fixture.engines[0]!, cook = fixture.engines[1]!, other = fixture.engines[2]!, network = fixture.nets[1]!;
+  const session = { store: fixture.stores[1], engine: cook, network, membership: network.membership, settings: { name: 'Cook' }, joining: new Map(), proposals: new Map() } as KitchenSession;
+  const announce = (requester: string, id: string, worker?: string) => {
+    const attempt = randomUUID();
+    network.emit('control', { from: requester, message: { type: 'task.status', requester, taskId: id, attempt, state: 'queued', createdAt: new Date().toISOString(), worker } });
+    return attempt;
+  };
+  try {
+    const keep = randomUUID(), ownAttempt = announce(chief.key, keep, cook.key);
+    for (let i = 0; i < 128; i++) announce(chief.key, randomUUID(), other.key);
+    assert.equal(cook.statuses.size, 1);
+    await cook.claim(keep);
+    assert.deepEqual(fixture.nets[0]!.messages.at(-1), { type: 'task.claim', taskId: keep, attempt: ownAttempt });
+    announce(chief.key, keep, other.key); assert.equal(cook.statuses.size, 0);
+    for (const order of [[chief.key, other.key], [other.key, chief.key]]) {
+      const id = randomUUID(), attempts = new Map(order.map(key => [key, announce(key, id)]));
+      await assert.rejects(cook.claim(id), /ambiguous/);
+      const view = sessionView(session), command = commandHandler(session, new PermissionGate(), () => {});
+      const rows = view.recipes.filter(task => task.state === 'available');
+      assert.deepEqual(rows.map(task => task.id), order.map(key => `${id}@${key}`));
+      for (const [index, key] of order.entries()) {
+        const nav = initialNavigation(); nav.panel = 'incoming'; nav.rows.incoming = index;
+        const selected = navigate(nav, { name: 'c' }, view);
+        assert.equal(selected.selected, rows[index]!.id);
+        await command(selected.command!);
+        const recipient = fixture.nets.find(net => net.identity.key === key)!;
+        assert.deepEqual(recipient.messages.at(-1), { type: 'task.claim', taskId: id, attempt: attempts.get(key) });
+      }
+      network.emit('disconnected', order[0]); await cook.claim(id);
+      network.emit('disconnected', order[1]); assert.equal(cook.statuses.size, 0);
+    }
   } finally { await fixture.close(); }
 });

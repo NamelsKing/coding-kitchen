@@ -208,12 +208,13 @@ export async function preparePullRequest(repository: string, options: { branch: 
   const run = await pullRequestGit(repository);
   if ((await run(['rev-parse', 'HEAD'])).toString().trim() !== options.expectedBase) throw new Error('Repository HEAD no longer matches the recipe base');
   const dirty = [...new Set([...(await run(['diff', '--no-ext-diff', '--no-textconv', '--name-only', '-z', 'HEAD'])).toString().split('\0'),
+    ...(await run(['diff', '--cached', '--no-ext-diff', '--no-textconv', '--name-only', '-z', 'HEAD'])).toString().split('\0'),
     ...(await run(['ls-files', '--others', '--exclude-standard', '-z'])).toString().split('\0')].filter(Boolean))];
-  if (!dirty.length) throw new Error('No changes to commit');
   const allowed = new Set(options.paths.map(safeRelativePath));
+  if (!allowed.size) throw new Error('No changes to commit');
   if (dirty.some(path => !allowed.has(path))) throw new Error('Unrelated changes exist; PR creation only commits this recipe');
   await run(['switch', '-c', options.branch]);
-  for (const path of dirty) {
+  for (const path of allowed) {
     await assertSafeParents(repository, path);
     const info = await lstat(join(repository, path)).catch(error => { if (error.code !== 'ENOENT') throw error; return undefined; });
     if (!info) { await run(['update-index', '--force-remove', '--', path]); continue; }

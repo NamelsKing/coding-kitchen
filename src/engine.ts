@@ -278,9 +278,10 @@ export class TaskEngine extends EventEmitter {
     if (!records.size) this.statusTimes.delete(peer);
   }
   private updateStatus(peer: PeerKey, status: SharedStatus): void {
-    const id = status.taskId, previous = this.statuses.get(id);
-    if (previous && previous.requester !== peer) return;
-    if (status.state !== 'queued') { this.removeStatus(peer, id); return; }
+    const id = `${status.taskId}@${peer}`, previous = this.statuses.get(id);
+    if (status.state !== 'queued' || status.worker && status.worker !== this.key || this.tasks.has(status.taskId)) {
+      this.removeStatus(peer, id); return;
+    }
     let records = this.statusTimes.get(peer);
     if (!previous && (records?.size ?? 0) >= MAX_REQUESTER_STATUSES) this.removeStatus(peer, records!.keys().next().value!);
     if (!previous && this.statuses.size >= 1024) {
@@ -735,8 +736,14 @@ export class TaskEngine extends EventEmitter {
   }
   async claim(id: string): Promise<void> {
     if (this.closing) throw new Error('Kitchen engine is closing');
-    const status = this.statuses.get(id); if (!status || status.state !== 'queued') throw new Error('Recipe is not available');
-    await this.network.send(status.requester, { type: 'task.claim', taskId: id, attempt: status.attempt });
+    let status = this.statuses.get(id);
+    if (!status) {
+      const matches = [...this.statuses.values()].filter(candidate => candidate.taskId === id);
+      if (matches.length > 1) throw new Error('Recipe ID is ambiguous; select the requester in the incoming list');
+      status = matches[0];
+    }
+    if (!status || this.tasks.has(status.taskId)) throw new Error('Recipe is not available');
+    await this.network.send(status.requester, { type: 'task.claim', taskId: status.taskId, attempt: status.attempt });
   }
   async accept(id: string): Promise<void> {
     if (this.ledgerPending) { await this.worktime.checkpoint(); this.ledgerPending = false; }

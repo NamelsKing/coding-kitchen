@@ -34,34 +34,49 @@ export function readBoundedLines(input,limit,onLine,onError) {
 export function boundedWriter(output,onError,{limit=2*1024*1024,maxMessages=1024,stallMs=5000}={}) {
   let failed=false,timer,pending=0;
   const clear=()=>{if(timer)clearTimeout(timer);timer=undefined;};
-  const fail=()=>{if(failed)return;failed=true;clear();onError();};
+  const fail=error=>{if(failed)return;failed=true;clear();onError(error);};
   const drain=()=>clear();
   output.on('drain',drain);output.on('error',fail);
   return {
     write(chunk){
       if(failed)return false;
-      if(output.destroyed||output.writableEnded||output.writableLength+chunk.length>limit||pending>=maxMessages){fail();return false;}
+      if(output.destroyed||output.writableEnded){fail(Object.assign(Error('Closed transport'),{code:'ERR_STREAM_DESTROYED'}));return false;}
+      if(output.writableLength+chunk.length>limit||pending>=maxMessages){fail();return false;}
       try{
         pending++;
-        if(!output.write(chunk,error=>{pending--;if(error)fail();else if(!pending)clear();})&&!timer){timer=setTimeout(fail,stallMs);timer.unref();}
-      }catch{fail();return false;}
+        if(!output.write(chunk,error=>{pending--;if(error)fail(error);else if(!pending)clear();})&&!timer){timer=setTimeout(fail,stallMs);timer.unref();}
+      }catch(error){fail(error);return false;}
       return !failed;
     },
     end(){if(!failed)output.end();},
-    close(){failed=true;clear();output.off('drain',drain);output.off('error',fail);},
+    close(){failed=true;clear();output.off('drain',drain);/* Keep the inert error listener for late EPIPE after shutdown. */},
   };
 }
 function frames(input,output,onFrame,onError) {
-  let failed=false;
+  let failed=false,writing=true;
   const fail=()=>{if(!failed){failed=true;onError();}};
   const reader=readBoundedLines(input,LIMIT,line=>{
     if(failed)return;
     const frame=JSON.parse(line);if(!validFrame(frame))throw Error();onFrame(frame);
   },fail);
-  const writer=boundedWriter(output,fail,{limit:512*1024});
-  const send=frame=>{if(!failed)writer.write(Buffer.from(JSON.stringify(frame)+'\n'));};
-  const data=(type,id,chunk)=>{for(let i=0;i<chunk.length&&!failed;i+=48*1024)send({type,id,chunk:chunk.subarray(i,i+48*1024).toString('base64')});};
-  return {send,data,close(){reader.close();writer.close();}};
+  const writer=boundedWriter(output,error=>{writing=false;onError(error);},{limit:512*1024});
+  const send=frame=>{if(!failed&&writing)writer.write(Buffer.from(JSON.stringify(frame)+'\n'));};
+  const data=(type,id,chunk)=>{for(let i=0;i<chunk.length&&!failed&&writing;i+=48*1024)send({type,id,chunk:chunk.subarray(i,i+48*1024).toString('base64')});};
+  return {send,data,stopWrites(){writing=false;writer.close();},close(){failed=true;writing=false;reader.close();writer.close();}};
+}
+/** A peer may close stdin just before exiting successfully. Only pipe-close
+ * errors get a short exit grace; protocol/queue faults still fail immediately.
+ * Wait for close, not exit, so final stdout is validated and delivered first. */
+export function workerLifecycle(worker,onFault,{graceMs=1000,onExit=()=>{}}={}) {
+  let exited=worker.exitCode!==null||worker.signalCode!==null,timer;
+  const clear=()=>{if(timer)clearTimeout(timer);timer=undefined;};
+  worker.once('exit',()=>{exited=true;clear();onExit();});
+  const result=new Promise(resolve=>worker.once('close',code=>{clear();resolve(code??1);}));
+  return {result,transportError(error){
+    if(!['EPIPE','ERR_STREAM_DESTROYED','ERR_STREAM_WRITE_AFTER_END'].includes(error?.code)){onFault();return;}
+    if(exited)return; // The actual worker status, including nonzero, is authoritative.
+    if(!timer){timer=setTimeout(()=>{timer=undefined;onFault();},graceMs);timer.unref();}
+  }};
 }
 /** This privileged side opens only a fixed filtered transport, never a path or
  * destination chosen by a frame. ACP is opaque bytes, not commands to execute. */
@@ -81,7 +96,7 @@ export function rootChannel(input,output,path,onAcp,onError) {
       else if(frame.type==='end')socket.end();else socket.destroy();
     }
   },onError);
-  return {acp:chunk=>wire.data('acp',0,chunk),end:()=>wire.send({type:'acp-end',id:0}),close(){wire.close();for(const socket of peers.values())socket.destroy();}};
+  return {acp:chunk=>wire.data('acp',0,chunk),end:()=>wire.send({type:'acp-end',id:0}),stopWrites:()=>wire.stopWrites(),close(){wire.close();for(const socket of peers.values())socket.destroy();}};
 }
 export async function localRelay(onAcp,onEnd) {
   const peers=new Map();let next=0;
