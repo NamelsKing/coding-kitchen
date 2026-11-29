@@ -60,3 +60,18 @@ test('duplicate finalization waits for persistence and shares its failure', asyn
   for (const result of await results) { assert.equal(result.status, 'rejected'); if (result.status === 'rejected') assert.equal(result.reason, failure); }
   await assert.rejects(record(proposal, votes[0]!), /synthetic disk failure/);
 });
+
+test('replay awaiting an imported certificate ignores a later failed settings write after the certificate saves', async t => {
+  const { record, proposal, votes, store, session } = await fixture(t);
+  session.membership.commit(session.membership.certify(proposal, votes));
+  let entered!: () => void, release!: () => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  const barrier = new Promise<void>(resolve => { release = resolve; }); let writes = 0;
+  store.saveSettings = async () => { if (++writes === 1) { entered(); await barrier; } else throw Error('unrelated queued failure'); };
+  const certificateWrite = session.persist(); await started;
+  const later = assert.rejects(session.persist(), /unrelated queued failure/);
+  const replay = record(proposal, votes[0]!);
+  await new Promise(resolve => setImmediate(resolve)); release();
+  await Promise.all([certificateWrite, later, replay]);
+  await record(proposal, votes[0]!);
+});

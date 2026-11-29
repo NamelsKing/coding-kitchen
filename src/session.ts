@@ -149,7 +149,8 @@ export class KitchenSession extends EventEmitter {
   }
   private async awaitCertificate(proposal: Proposal): Promise<void> {
     if (this.durableMembershipEpoch >= proposal.body.epoch) return;
-    await this.membershipPersistence;
+    try { await this.membershipPersistence; }
+    catch (error) { if (this.durableMembershipEpoch < proposal.body.epoch) throw error; }
     if (this.durableMembershipEpoch < proposal.body.epoch) throw new Error('Membership certificate has not been saved');
   }
   private async applyVote(proposal: Proposal, vote: Vote): Promise<void> {
