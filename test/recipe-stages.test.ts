@@ -13,6 +13,7 @@ import { commandHandler } from '../src/commands.js';
 import { PermissionGate } from '../src/ui.js';
 import type { KitchenSession } from '../src/session.js';
 import { exportTaskResult } from '../src/results.js';
+import { sessionView } from '../src/view.js';
 
 async function repository(root: string): Promise<string> {
   const repo = join(root, 'source'); await mkdir(repo); await git(repo, ['init', '--quiet']);
@@ -97,6 +98,12 @@ test('an offline previous cook stays preferred; repeated old stage traffic canno
     const oldAttempt = task.attempt;
     s.nets[0]!.links.delete(cook.key);
     await chief.followup(task.id, 'second'); assert.equal(task.state, 'queued'); assert.equal(task.worker, cook.key);
+    const third = s.engines[2]!;
+    const view = sessionView({ engine: third, store: s.stores[2], membership: third.network.membership, network: third.network,
+      settings: { name: '2' }, joining: new Map(), proposals: new Map() } as unknown as KitchenSession);
+    assert.ok(!view.recipes.some(row => row.id === task.id), 'Reserved follow-up is not shown as claimable to another cook');
+    await s.nets[2]!.send(chief.key, { type: 'task.claim', taskId: task.id, attempt: task.attempt });
+    await chief.checkHealth(); assert.equal(task.worker, cook.key); assert.equal(task.state, 'queued');
     s.nets[0]!.links.set(cook.key, s.nets[1]!); await chief.checkHealth();
     await until(() => task.stage === 2 && task.state === 'done');
     await s.nets[1]!.send(chief.key, { type: 'task.result', taskId: task.id, attempt: oldAttempt, completed: true, artifact: false, note: '', text: 'stale' });
@@ -129,6 +136,16 @@ test('worktrees ignore host Git filters/hooks, reject links and recover a checkp
     // Reproduce a crash after updating the ref, before updating the worktree index.
     const intentPath = join(attempt, 'apply.json'), intent = JSON.parse(await readFile(intentPath, 'utf8')); intent.applied = false;
     await writeFile(intentPath, JSON.stringify(intent), { mode: 0o600 });
+    await git(tree.directory, ['update-ref', 'refs/heads/recipe', base, result.commit]);
+    await git(tree.directory, ['read-tree', base]);
+    const staged = join(s.root, 'staged.txt'); await writeFile(staged, 'user index-only edit');
+    const hash = (await git(tree.directory, ['hash-object', '--no-filters', '-w', staged])).toString().trim();
+    await git(tree.directory, ['update-index', '--cacheinfo', `100644,${hash},value.txt`]);
+    await assert.rejects(applyRecipeResult({ ...tree, head: base }, artifact, attempt, 'a'.repeat(64)), /index changed/);
+    assert.equal((await git(tree.directory, ['show', ':value.txt'])).toString(), 'user index-only edit');
+    await git(tree.directory, ['read-tree', base]);
+    await applyRecipeResult({ ...tree, head: base }, artifact, attempt, 'a'.repeat(64));
+    intent.applied = false; await writeFile(intentPath, JSON.stringify(intent), { mode: 0o600 });
     await git(tree.directory, ['read-tree', base]);
     const recovered = await applyRecipeResult({ ...tree, head: base }, artifact, attempt, 'a'.repeat(64));
     assert.equal(recovered.commit, result.commit); assert.equal((await git(tree.directory, ['status', '--porcelain'])).length, 0);
@@ -206,5 +223,20 @@ test('the chief may cancel an offered stage and close its recipe on both partici
     await chief.cancel(task.id); await until(() => cook.tasks.get(task.id)!.state === 'cancelled');
     await chief.closeRecipe(task.id); await until(() => cook.tasks.get(task.id)!.closed === true);
     assert.equal(task.closed, true); assert.equal(s.calls(), 0);
+  } finally { await s.close(); }
+});
+
+test('a returning cook may accept a later stage after another cook handled the middle one', async () => {
+  const s = await setup(async () => ({ completed: true, text: 'answer', stopReason: 'end_turn' }), false, () => ({ recipeStages: true }));
+  try {
+    const [chief, a, b] = s.engines as [TaskEngine, TaskEngine, TaskEngine];
+    const task = await chief.submit('first', { worker: a.key }); await until(() => a.tasks.has(task.id)); await a.accept(task.id); await until(() => task.state === 'done');
+    s.nets[0]!.links.delete(a.key);
+    await chief.followup(task.id, 'second'); await chief.offer(task.id, b.key);
+    await until(() => b.tasks.get(task.id)?.stage === 2); await b.accept(task.id); await until(() => task.state === 'done');
+    s.nets[0]!.links.delete(b.key);
+    await chief.followup(task.id, 'third'); s.nets[0]!.links.set(a.key, s.nets[1]!); await chief.offer(task.id, a.key);
+    await until(() => a.tasks.get(task.id)?.stage === 3); await a.accept(task.id); await until(() => task.state === 'done');
+    assert.equal(s.calls(), 3); assert.equal(task.worker, a.key); assert.equal((await a.stageRecord(task.id, 1)).text, 'answer');
   } finally { await s.close(); }
 });

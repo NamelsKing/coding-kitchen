@@ -122,6 +122,8 @@ export async function applyRecipeResult(tree: RecipeWorktree, artifact: Verified
   }
   const head = await run(tree, ['rev-parse', 'HEAD']);
   if (head === intent.base && !intent.applied) {
+    const indexTree = await run(tree, ['write-tree']);
+    if (![await run(tree, ['rev-parse', `${intent.base}^{tree}`]), await run(tree, ['rev-parse', `${intent.commit}^{tree}`])].includes(indexTree)) throw new Error('Recipe index changed during application; inspect before retrying');
     if (!await matchesCommit(tree, intent.commit, artifact.manifest.taskId)) {
       await assertRecipeClean(tree, intent.base);
       await writeVerifiedChanges(tree.directory, artifact);

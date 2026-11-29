@@ -562,7 +562,7 @@ export class TaskEngine extends EventEmitter {
         await this.pickNext(); return;
       }
       if (previous && (previous.requester !== from || previous.state === 'cooking' || previous.attempt === message.attempt)) throw new Error('Repeated or conflicting offer');
-      if (previous?.closed || previous?.stage && (message.stage === undefined || message.stage < previous.stage || message.stage > previous.stage + 1 || message.stage === previous.stage && previous.state === 'done')) throw new Error('Stale recipe stage');
+      if (previous?.closed || previous?.stage && (message.stage === undefined || message.stage < previous.stage || message.stage === previous.stage && previous.state === 'done')) throw new Error('Stale recipe stage');
       if (previous && message.stage && previous.stage && message.stage > previous.stage) await this.archiveStage(previous);
       if (message.kind === 'code' && !message.baseCommit) throw new Error('Code recipe has no committed base');
       const now = new Date().toISOString();
@@ -576,6 +576,7 @@ export class TaskEngine extends EventEmitter {
     }
     if (message.type === 'task.claim') {
       const task = this.own(message.taskId);
+      if (task.worker && task.worker !== from) throw new Error('Recipe is reserved for its assigned cook');
       if (task.attempt === message.attempt && task.state === 'queued') await this.offer(task.id, from); return;
     }
     const task = this.validTask(message.taskId, message.attempt, from, ['task.result', 'task.checkpoint', 'task.stream', 'task.accept'].includes(message.type));

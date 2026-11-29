@@ -30,7 +30,7 @@ export function sessionView(session: KitchenSession, notice = '', repository: st
     delivery: task.delivery ? task.delivery.discarded ? 'Superseded; retained locally' : task.delivery.acknowledged ? 'Received by requester' : 'Saved; awaiting requester receipt'
       : task.state === 'done' ? 'Received' : task.peerOffline ? task.requester === own ? 'Cook unavailable' : 'Requester offline; work continues' : 'In progress',
   }));
-  for (const status of engine.statuses.values()) if (status.requester !== own && status.state === 'queued' && !engine.tasks.has(status.taskId)) recipes.push({
+  for (const status of engine.statuses.values()) if (status.requester !== own && status.state === 'queued' && (!status.worker || status.worker === own) && !engine.tasks.has(status.taskId)) recipes.push({
     id: status.taskId, title: terminalText(status.title ?? 'Private recipe'), state: 'available', day: status.createdAt.slice(0, 10), direction: 'incoming',
     counterparty: name(status.requester), text: '', note: 'Claim this task to receive a private offer.', kind: 'task', local: false,
   });
