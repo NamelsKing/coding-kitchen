@@ -15,5 +15,6 @@ export { type SandboxLauncher, type ManagedSandbox, type AcpCommand } from './ha
 export { AuditLog, DEFAULT_LOG_POLICY, type LogPolicy, type LogOptions, type AuditEvent, type AuditMetadata } from './logging.js';
 export { ProjectPolicySchema, ProjectIdSchema, denyAllProjects, projectAllowed, editProjectRule, type ProjectPolicy, type ProjectRule } from './project-policy.js';
 export { ProjectSources, sourceRemote, sourceBranch, type ApprovedProject } from './project-sources.js';
+export { type RecipeWorktree } from './recipe-worktree.js';
 export { AGENT_IDS, agentAdapter, discoverAgent, discoverAgents, agentCommand, type AgentId, type AgentAdapterDefinition, type AgentDiscovery } from './agent-adapters.js';
 export { checkRequirements, formatRequirements, type RequirementsReport, type Requirement, type RequirementOptions } from './requirements.js';

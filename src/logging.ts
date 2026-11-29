@@ -14,7 +14,7 @@ const Policy = z.object({
 export type LogPolicy = z.infer<typeof Policy>;
 export interface LogOptions { policy?: Partial<LogPolicy>; now?(): number; maintenanceMs?: number }
 
-export const AUDIT_COMMANDS = ['submit', 'to', 'help', 'config', 'settings', 'logs', 'refresh', 'quit', 'use', 'sync', 'repo', 'files', 'question', 'project', 'projects', 'questions', 'file-tasks', 'title', 'share-title', 'show', 'allow', 'deny', 'auto', 'limits', 'hours', 'recovery', 'export', 'usage', 'harness', 'accept', 'decline', 'cancel', 'handoff', 'offer', 'claim', 'admit', 'suggest', 'remove', 'lock', 'vote', 'apply', 'pr', 'invite', 'unknown'] as const;
+export const AUDIT_COMMANDS = ['followup', 'close', 'stage', 'submit', 'to', 'help', 'config', 'settings', 'logs', 'refresh', 'quit', 'use', 'sync', 'repo', 'files', 'question', 'project', 'projects', 'questions', 'file-tasks', 'title', 'share-title', 'show', 'allow', 'deny', 'auto', 'limits', 'hours', 'recovery', 'export', 'usage', 'harness', 'accept', 'decline', 'cancel', 'handoff', 'offer', 'claim', 'admit', 'suggest', 'remove', 'lock', 'vote', 'apply', 'pr', 'invite', 'unknown'] as const;
 const EventName = z.enum(['store.open', 'store.close', 'session.starting', 'session.started', 'session.stopping', 'session.stopped', 'session.failed',
   'peer.connected', 'peer.disconnected', 'peer.join', 'network.warning', 'network.rejected', 'membership.changed', 'membership.proposal', 'membership.vote',
   'settings.changed', 'policy.changed', 'policy.denied', 'command.finished', 'task.changed', 'task.run.started', 'task.run.finished', 'task.permission', 'task.tool', 'task.handoff',

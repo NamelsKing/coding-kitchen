@@ -43,6 +43,19 @@ test('arrows select role-valid task actions and composer letters cannot invoke t
   assert.equal(navigate(step.navigation, { name: 'enter' }, view).command, '/auto on');
   step = navigate(step.navigation, { name: 'i' }, view); assert.equal(step.navigation.revealInvite, false);
 });
+test('completed recipe stages offer follow-up and explicit close without masquerading as closed work', () => {
+  const view = demoView(), task = view.recipes.find(row => row.direction === 'outgoing')!;
+  task.state = 'awaiting follow-up'; task.stage = 2; task.closed = false;
+  const nav = initialNavigation();
+  const followup = navigate(nav, { name: 'f' }, view);
+  assert.equal(followup.navigation.input, `/followup ${task.id} `); assert.equal(followup.command, undefined);
+  assert.equal(navigate(nav, { name: 'x' }, view).command, `/close ${task.id}`);
+  const output = renderToString(<Dashboard view={view} navigation={nav} />, { columns: 112 });
+  assert.match(output, /stage done/); assert.match(output, /\[2\]/); assert.match(output, /f follow-up/);
+  task.state = 'closed'; task.closed = true;
+  assert.equal(navigate(nav, { name: 'f' }, view).navigation.composing, false);
+  assert.match(renderToString(<Dashboard view={view} navigation={nav} />, { columns: 112 }), /closed/);
+});
 test('invites stay masked by default; role tables and settings are explicit', () => {
   const view = demoView(); view.fixture = false; view.inviteCode = 'CK1.PRIVATE_SENTINEL_DO_NOT_CAPTURE';
   const nav = { ...initialNavigation(), screen: 'invite' as const };

@@ -83,14 +83,27 @@ assigns it or another cook can `/claim RECIPE`.
   Manual acceptance is the default; `/auto on` opts this cook into automatic pickup.
 - **Tool decisions:** review the local tool prompt, then `/allow` once or `/deny`.
   Unanswered requests expire. Remote users cannot grant durable tool permissions.
-- **Review changes:** `/show RECIPE` selects the response. Returned archives are
-  verified and staged under your private state directory. Your checkout is untouched.
-- **Apply explicitly:** inspect the staged files and manifest, then `/apply RECIPE yes`.
-  HEAD must still match the original base and the checkout must be clean. Original
-  file copies are retained under private `backups/`. Run your own tests.
-- **Open a PR:** `/pr RECIPE yes` creates a `kitchen/…` branch, commits only recipe
-  paths, pushes to your `origin` and invokes your own `gh pr create`. It refuses
-  unrelated changes. The requester authors the commit; no invented co-author identity.
+- **Review changes:** `/show RECIPE` selects the response; **v** switches to the
+  verified result. Code results are applied and checkpointed in a dedicated chief
+  Git worktree. The Result tab shows its path and HEAD. Your original checkout
+  and branch stay unchanged. No tests, push or PR runs automatically.
+- **Continue the recipe:** **f** or `/followup RECIPE TEXT` sends another stage,
+  using the previous checkpoint as its source and preferring the same cook. Each
+  stage starts a fresh CLI session with bounded prior context. An offline cook
+  stays assigned until it returns or you use `/offer RECIPE OTHER_COOK`.
+- **Inspect history:** `/stage RECIPE NUMBER` shows that stage's full response and
+  result. `/show RECIPE` returns to the current stage. Recipes support 64 stages.
+- **Finish:** **x** or `/close RECIPE` closes an inactive recipe. A completed stage
+  alone leaves it open. Worktrees and stage history are retained after closing.
+- **Resolve conflicts:** if the worktree is dirty or its HEAD changed, the result
+  is retained for review. Preserve your edits and restore the expected clean base,
+  then `/apply RECIPE yes` retries. Never reset local work just to make a result fit.
+  Private per-attempt backups retain the source snapshot.
+- **Open a PR explicitly:** `/pr RECIPE yes` applies the combined verified stages
+  to your original checkout only if it is clean at the initial base, then creates
+  a `kitchen/…` branch, commits, pushes and opens a PR using your host Git/`gh`
+  login. This is a separate local action; a cook cannot invoke it. Older recipes
+  retain manual `/apply` and `/pr` behavior.
 - **Handoff:** `/handoff RECIPE` stops the current cook and returns current files,
   partial patch and a progress note. Then `/offer RECIPE NEXT_COOK` starts a fresh
   session from that checkpoint. A cook that becomes unreachable can be reassigned;
@@ -129,7 +142,7 @@ locally. Delivery retries on reconnection and after restart until acknowledged.
 Retries do not duplicate results, and superseded attempts cannot replace current
 work. Membership revocation is separate from liveness and stops unauthorized
 activity immediately. Restarting an interrupted model run never silently resumes it.
-Kitchen wire protocol is **v3**; upgrade all peers together. Existing saved settings
+Kitchen wire protocol is **v4**; upgrade all peers together. Existing saved settings
 and code artifacts remain readable.
 
 ## Cook project policy
@@ -159,3 +172,13 @@ Local revocation stops affected work, suppresses later input/output and notifies
 the requester. It cannot erase bytes already received. Rules persist locally and
 cannot be changed by a peer or task. **A grant never enables unsandboxed execution**;
 the runtime must independently pass setup and have a dedicated authenticated profile.
+
+## Choose the chief's project folder
+
+Use `coding-kitchen project add app /path/to/existing/repo`, or clone once with
+`coding-kitchen project clone app https://github.com/team/repo.git /path/to/new/folder`.
+The clone destination must not exist; `--branch NAME` pins a specific branch.
+Then `/use app` selects it. Host Git fetches only the pinned source; each recipe
+gets its own private worktree at that commit. Follow-ups use the recipe checkpoint
+instead of pulling unrelated new upstream work. Cook folders and credentials are
+never selected by the chief's prompt.

@@ -7,7 +7,7 @@ export type Panel = 'outgoing' | 'incoming' | 'cooks';
 export interface RecipeView {
   id: string; title: string; state: string; day: string; direction: 'outgoing' | 'incoming';
   counterparty: string; text: string; note: string; kind: string; local: boolean;
-  resultInfo?: string; delivery?: string;
+  resultInfo?: string; delivery?: string; stage?: number; closed?: boolean;
 }
 export interface CookView { key: string; name: string; status: string; allowance: string; pending?: boolean }
 export interface DashboardView {
@@ -23,10 +23,10 @@ export function sessionView(session: KitchenSession, notice = '', repository: st
   const engine = session.engine, own = session.store.identity.key, allowance = remainingPercent(engine.allowance), budget = engine.worktime?.snapshot();
   const name = (key?: string): string => !key ? 'unassigned' : key === own ? 'you' : session.membership.state.members.find(m => m.key === key)?.name ?? key.slice(0, 8);
   const recipes: RecipeView[] = [...engine.tasks.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map(task => ({
-    id: task.id, title: terminalText(task.title), state: task.state, day: task.createdAt.slice(0, 10),
+    id: task.id, title: terminalText(task.title), state: task.closed ? 'closed' : task.stage && task.state === 'done' ? task.application?.state === 'conflict' ? 'conflict' : 'awaiting follow-up' : task.state, ...(task.stage ? { stage: task.stage, closed: task.closed ?? false } : {}), day: task.createdAt.slice(0, 10),
     direction: task.requester === own ? 'outgoing' : 'incoming', counterparty: name(task.requester === own ? task.worker : task.requester),
-    text: terminalText(task.text), note: terminalText(task.note), kind: task.kind, local: true,
-    resultInfo: terminalText(task.resultInfo ?? (task.kind === 'question' ? 'Agent response only; no file artifact.' : 'No result artifact received yet.')),
+    text: terminalText((task.history?.map(item => `Stage ${item.stage} · ${item.state}\n${item.text}`).join('\n\n') ?? '') + (task.stage ? `\n\nStage ${task.stage}\n` : '') + task.text), note: terminalText(task.note), kind: task.kind, local: true,
+    resultInfo: terminalText((task.recipeWorktree ? `Worktree: ${task.recipeWorktree.directory}\nHEAD: ${task.recipeWorktree.head}\nApplication: ${task.application?.state ?? 'waiting'} ${task.application?.error ?? ''}\n\n` : '') + (task.resultInfo ?? (task.kind === 'question' ? 'Agent response only; no file artifact.' : 'No result artifact received yet.'))),
     delivery: task.delivery ? task.delivery.discarded ? 'Superseded; retained locally' : task.delivery.acknowledged ? 'Received by requester' : 'Saved; awaiting requester receipt'
       : task.state === 'done' ? 'Received' : task.peerOffline ? task.requester === own ? 'Cook unavailable' : 'Requester offline; work continues' : 'In progress',
   }));

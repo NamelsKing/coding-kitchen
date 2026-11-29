@@ -3,7 +3,7 @@
 Build first, then import from the local package. The public entrypoint exports
 `KitchenStore`, `KitchenSession`, `TaskEngine`, `Membership`, `AcpHarness`,
 allowance helpers and archive/workspace functions. Protocol and persisted state
-use wire protocol v3, settings v1 and code artifacts v1 (Files artifacts v2); this early API can change before a stable release.
+use wire protocol v4, settings v1 and code artifacts v1 (Files artifacts v2); this early API can change before a stable release.
 
 ```ts
 import {
@@ -36,9 +36,18 @@ console.log(recipe.id);
 
 `engine.submit(prompt, { repository, projectId, kind, worker, title, shareTitle, timeoutMs })`
 creates a question, committed-source Code task, or independent `kind: "files"` task. `offer`, `accept`, `decline`,
-`claim`, `cancel` and `handoff` mirror the dashboard. `tasks` holds private local
+`claim`, `cancel`, `handoff`, `followup(id, prompt)` and `closeRecipe(id)` mirror the dashboard. `tasks` holds private local
 recipes; `statuses` holds only public-within-kitchen metadata. Listen for `change`,
 `offered`, `finished`, `checkpoint` and `notice` events.
+
+`KitchenSession` creates numbered, open recipes by default. `TaskEngine` callers
+can opt in with `recipeStages: true`; old saved records retain manual application.
+`stageRecord(id, number)` reads a full saved stage, and `retryApply(id)` retries a
+conflicted verified code result. `task.recipeWorktree` contains chief-local path
+and checkpoint metadata; it is never a peer-selected folder. Application is
+idempotent per attempt/digest. Each follow-up uses a fresh attempt/session and
+prefers the previous cook. `finished` means a stage response arrived, not that the
+chief closed the recipe.
 
 Governance uses `session.propose(action)` and `session.vote(proposalId, approve)`.
 Actions are `admit` with `{key,name}`, `remove` with `{key}`, and `lock`.
@@ -91,7 +100,9 @@ provider execution mockable without a provider login. Unknown allowance has an
 empty window array, not zero utilization. A refusal/cancel/timeout is not success.
 
 `sourceSnapshot` → `createWorkspace` → `collectChanges` → `readArtifact` →
-`stageArtifact` is the code transport flow. `applyArtifact` is a separate explicit
+`stageArtifact` is the code transport flow. New recipe worktrees apply verified
+file maps with an exact-base/clean check, backups and a durable recovery intent.
+`applyArtifact` remains a separate explicit
 operation. It applies the manifest's verified file map, not executable patch
 instructions. `canonicalCodeArtifact` rebuilds peer diffs from the verified file
 map and original source before staging/export/handoff. Generated task repos use

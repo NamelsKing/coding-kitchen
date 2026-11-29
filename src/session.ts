@@ -24,7 +24,7 @@ export class KitchenSession extends EventEmitter {
     store.logs.on('warning', message => this.emit('notice', message));
     this.membership = new Membership(settings.invite, settings.history, settings.ballots, settings.frozen);
     this.network = new KitchenNetwork(store.identity, this.membership, options.network, () => this.persist());
-    this.engine = new TaskEngine(this.network, store, harness, { auto: settings.auto, discloseAllowance: settings.discloseAllowance, dailyHours: settings.dailyHours ?? null, autoReassign: settings.autoReassign ?? false, projectPolicy: settings.projectPolicy ?? denyAllProjects(), ...(settings.cookTimeZone ? { timeZone: settings.cookTimeZone } : {}), ...options.engine });
+    this.engine = new TaskEngine(this.network, store, harness, { recipeStages: true, auto: settings.auto, discloseAllowance: settings.discloseAllowance, dailyHours: settings.dailyHours ?? null, autoReassign: settings.autoReassign ?? false, projectPolicy: settings.projectPolicy ?? denyAllProjects(), ...(settings.cookTimeZone ? { timeZone: settings.cookTimeZone } : {}), ...options.engine });
     this.network.on('join-request', ({ key, name }: { key: string; name: string }) => { store.logs.record('peer.join', { peer: key }); if (this.joining.size < 128) this.joining.set(key, name); this.emit('change'); });
     this.network.on('warning', error => { store.logs.record('network.warning'); this.emit('notice', error.message); });
     this.network.on('audit', data => store.logs.record('network.rejected', data));

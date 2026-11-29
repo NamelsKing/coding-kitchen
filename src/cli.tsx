@@ -35,6 +35,7 @@ const HELP = `Coding Kitchen — private P2P tasks for your team's own coding CL
   coding-kitchen runtime verify codex   Bounded subscription coding/cancel + isolation verification
   coding-kitchen runtime mode MODE      cloud-preferred (default), cloud-only, container
   coding-kitchen project add ID PATH    Pin a project once (--branch REF, --remote NAME)
+  coding-kitchen project clone ID URL PATH  Clone into a new chosen folder (--branch REF)
   coding-kitchen project add ID PATH --local   Committed local source; no network fetch
   coding-kitchen project list|sync|remove [ID]  Manage approved sources; never push
   coding-kitchen demo [--snapshot] [--served]   Mock dashboard; no network/model
@@ -78,6 +79,12 @@ async function main(): Promise<void> {
       const sources = new ProjectSources(store), id = parsed.positionals[2];
       if (target === 'list') { console.log(JSON.stringify(await sources.list(), null, 2)); return; }
       if (!id) throw new Error('Provide a local project ID');
+      if (target === 'clone') {
+        const remote = parsed.positionals[3], path = parsed.positionals[4];
+        if (!remote || !path) throw new Error('Use project clone ID REMOTE NEW_FOLDER');
+        const project = await sources.clone(id, remote, resolve(path), { ...(flags.branch ? { branch: flags.branch } : {}) });
+        console.log(`Cloned and pinned ${project.id}. Use /use ${project.id} in the kitchen.`); return;
+      }
       if (target === 'add') {
         const path = parsed.positionals[3]; if (!path) throw new Error('Provide the repository root');
         const project = await sources.add(id, resolve(path), { ...(flags.branch ? { branch: flags.branch } : {}), ...(flags.remote ? { remoteName: flags.remote } : {}), ...(flags.local ? { local: true } : {}) });
@@ -85,7 +92,7 @@ async function main(): Promise<void> {
       }
       if (target === 'sync') { const result = await sources.sync(id); console.log(`${id}: ${result.base}. Host working tree unchanged.`); return; }
       if (target === 'remove') { await sources.remove(id); console.log(`Removed project ${id}. Existing task bases and staged results remain unchanged.`); return; }
-      throw new Error('Use project add|list|sync|remove');
+      throw new Error('Use project add|clone|list|sync|remove');
     }
     if (command === 'runtime') {
       if (target === 'setup') {

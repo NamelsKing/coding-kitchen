@@ -10,10 +10,11 @@ import type { Screen } from './view.js';
 import { AUDIT_COMMANDS, type AuditMetadata } from './logging.js';
 import { editProjectRule, ProjectIdSchema } from './project-policy.js';
 import { ProjectSources } from './project-sources.js';
+import { recipeChanges } from './recipe-worktree.js';
 
-export interface CommandResult { notice?: string; repository?: string | null; projectId?: string; selected?: string | null; titleShared?: boolean; destinationName?: string | null; screen?: Screen; taskMode?: 'question' | 'code' | 'files' }
+export interface CommandResult { notice?: string; repository?: string | null; projectId?: string; selected?: string | null; titleShared?: boolean; destinationName?: string | null; screen?: Screen; taskMode?: 'question' | 'code' | 'files'; stageDetail?: { id: string; text: string; resultInfo: string } }
 
-export const COMMAND_HELP = '/help · /config · /logs · /invite · /to COOK|auto · /accept ID · /decline ID · /claim ID · /offer ID COOK · /show ID · /cancel ID · /handoff ID · /use PROJECT · /sync [PROJECT] · /repo PATH · /project ID · /project allow|deny KEY ID · /projects · /questions KEY on|off · /file-tasks KEY on|off · /question · /files · /export ID NEW_DIRECTORY · /hours unlimited|0–24 · /recovery manual|auto · /title TEXT · /share-title on|off · /auto on|off · /limits on|off · /harness codex|claude|cursor|pi · /admit KEY · /suggest KEY NAME · /remove KEY · /lock · /vote ID yes|no · /apply ID yes · /pr ID yes · /refresh · /usage · /quit';
+export const COMMAND_HELP = '/help · /config · /logs · /invite · /to COOK|auto · /accept ID · /decline ID · /claim ID · /offer ID COOK · /show ID · /followup ID TEXT · /close ID · /stage ID NUMBER · /cancel ID · /handoff ID · /use PROJECT · /sync [PROJECT] · /repo PATH · /project ID · /project allow|deny KEY ID · /projects · /questions KEY on|off · /file-tasks KEY on|off · /question · /files · /export ID NEW_DIRECTORY · /hours unlimited|0–24 · /recovery manual|auto · /title TEXT · /share-title on|off · /auto on|off · /limits on|off · /harness codex|claude|cursor|pi · /admit KEY · /suggest KEY NAME · /remove KEY · /lock · /vote ID yes|no · /apply ID yes · /pr ID yes · /refresh · /usage · /quit';
 export function uniqueId(prefix: string | undefined, ids: Iterable<string>): string {
   if (!prefix || prefix.length < 4) throw new Error('Use at least four characters of the displayed ID/key');
   const matches = [...ids].filter(id => id.startsWith(prefix));
@@ -76,6 +77,16 @@ export function commandHandler(session: KitchenSession, gate: PermissionGate, qu
     if (command === '/question') { repository = null; files = false; return { repository, taskMode: 'question', notice: 'Next recipe is a text question.' }; }
     if (command === '/title') { title = terminalText(line.slice(7).trim()).slice(0, 120); return { notice: `Next title: ${title}` }; }
     if (command === '/share-title') { shareTitle = toggle(args[0]); return { titleShared: shareTitle, notice: `Title visibility: ${shareTitle ? 'approved cooks' : 'participants only'}` }; }
+    if (command === '/followup') {
+      const task = await engine.followup(id(), /^\/followup\s+\S+\s([\s\S]*)$/.exec(line)?.[1] ?? '');
+      return { selected: task.id, notice: `Stage ${task.stage} ${task.state}.` };
+    }
+    if (command === '/close') { await engine.closeRecipe(id()); return { selected: id(), notice: 'Recipe closed. Worktree and stage history retained.' }; }
+    if (command === '/stage') {
+      const record = await engine.stageRecord(id(), Number(args[1]));
+      return { selected: id(), notice: `Viewing stage ${record.stage}. /show ID returns to the current stage.`,
+        stageDetail: { id: record.id, text: `Stage ${record.stage} · ${record.state}\n\n${record.text}`, resultInfo: record.resultInfo ?? 'No file artifact.' } };
+    }
     if (command === '/show') return { selected: id(), notice: 'Selected recipe.' };
     if (command === '/allow' || command === '/deny') { gate.resolve(command === '/allow'); return { notice: 'Local permission decision sent.' }; }
     if (command === '/auto' || command === '/limits') {
@@ -122,16 +133,22 @@ export function commandHandler(session: KitchenSession, gate: PermissionGate, qu
     else if (command === '/apply' || command === '/pr') {
       const task = engine.own(id());
       if (args[1] !== 'yes') throw new Error(`${command} requires a local explicit yes after reviewing the staged files`);
+      if (task.recipeWorktree && command === '/apply') {
+        await engine.retryApply(task.id); return { notice: 'Verified stage applied to recipe worktree.' };
+      }
+      if (task.recipeWorktree && task.application?.state !== 'applied') throw new Error('Resolve the current stage before opening a PR');
       if (!task.repository || !task.resultPath || !task.baseCommit || task.state !== 'done') throw new Error('No verified code result for this recipe');
-      const artifact = await readArtifact(await readFile(task.resultPath), { taskId: task.id, baseCommit: task.baseCommit });
+      const base = task.recipeWorktree?.base ?? task.baseCommit;
+      const artifact = task.recipeWorktree ? await recipeChanges(task.recipeWorktree, task.id, base) : await readArtifact(await readFile(task.resultPath), { taskId: task.id, baseCommit: base });
       if (command === '/apply') {
         const backup = await applyArtifact(task.repository, artifact, join(session.store.root, 'backups'));
         return { notice: `Applied verified files. Backup: ${backup}. Run your tests before /pr.` };
       }
       const bodyFile = join(session.store.root, 'pr-body.md');
+      if (task.recipeWorktree) await applyArtifact(task.repository, artifact, join(session.store.root, 'backups'));
       await writeFile(bodyFile, `## Changes\n\n${artifact.manifest.comment}\n\nPrepared through Coding Kitchen; reviewed and committed by the requester.\n`, { mode: 0o600 });
       return { notice: await createPullRequest(task.repository, { branch: `kitchen/${task.id.slice(0, 8)}`, title: task.title === 'Private recipe' ? 'Coding Kitchen changes' : task.title,
-        bodyFile, paths: [...artifact.manifest.deleted, ...artifact.manifest.files.map(f => f.path)], expectedBase: task.baseCommit }) };
+        bodyFile, paths: [...artifact.manifest.deleted, ...artifact.manifest.files.map(f => f.path)], expectedBase: base }) };
     } else throw new Error('Unknown command. /help lists the kitchen controls.');
     return { notice: 'Done.' };
   };

@@ -49,7 +49,8 @@ runtime configuration and your first task. No npm release yet.
 - Send questions, code tasks or standalone-file tasks to another cook.
 - Accept work manually or opt into automatic pickup with a daily time budget.
 - Stream answers and receive a Git patch or verified file archive.
-- Review and apply locally, open a PR explicitly, or hand unfinished work to another cook.
+- Continue recipes over several stages in a chief-side Git worktree; close them when you're done.
+- Review/export changes or hand unfinished work to another cook.
 - Keep admission, project access and tool permissions under the cook's control.
 
 ## Documentation

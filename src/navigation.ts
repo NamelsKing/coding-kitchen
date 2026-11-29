@@ -78,7 +78,9 @@ export function navigate(previous: Navigation, key: Key, view: DashboardView, op
       nav.anchors![nav.panel] = task.id;
       if (priorId !== task.id) { nav.detailScroll = 0; nav.detailTab = 'response'; }
       result.selected = task.id;
-      if (name === 'e' && nav.panel === 'outgoing' && task.state === 'done') { nav.composing = true; nav.input = `/export ${task.id} `; nav.cursor = nav.input.length; }
+      if (name === 'e' && nav.panel === 'outgoing' && ['done', 'awaiting follow-up', 'closed', 'conflict'].includes(task.state)) { nav.composing = true; nav.input = `/export ${task.id} `; nav.cursor = nav.input.length; }
+      if (name === 'f' && nav.panel === 'outgoing' && task.stage && task.state === 'awaiting follow-up') { nav.composing = true; nav.input = `/followup ${task.id} `; nav.cursor = nav.input.length; }
+      if (name === 'x' && nav.panel === 'outgoing' && task.stage && ['awaiting follow-up', 'conflict', 'failed', 'cancelled', 'interrupted', 'declined'].includes(task.state)) result.command = `/close ${task.id}`;
       if (name === 'a' && nav.panel === 'incoming' && task.state === 'offered') result.command = `/accept ${task.id}`;
       if (name === 'd' && nav.panel === 'incoming' && task.state === 'offered') result.command = `/decline ${task.id}`;
       if (name === 'c' && nav.panel === 'incoming' && task.state === 'available') result.command = `/claim ${task.id}`;

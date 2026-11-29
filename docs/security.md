@@ -12,6 +12,10 @@
   GitHub credentials. Review the repository for secrets before sending it.
   Current bounds: **512 files, 4 MiB per file, 16 MiB per archive**. Symlinks,
   submodules, unsafe paths and oversized snapshots are rejected.
+- Chief recipe worktrees use private Git metadata and fixed hooks/filter policy.
+  A verified result is applied only at its expected clean base; ambiguous crash
+  recovery or local edits block the result rather than overwrite them. Checkpoint
+  commits stay on the recipe branch. Imported peer patch text is never executed.
 - Local identity and task history are private files outside the source checkout,
   under `$XDG_DATA_HOME/coding-kitchen` or `~/.local/share/coding-kitchen`.
   `--state PATH` / `CODING_KITCHEN_HOME` override this location. One process and

@@ -1,11 +1,13 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { lstat, mkdir, realpath } from 'node:fs/promises';
+import { lstat, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { z } from 'zod';
 import { ProjectIdSchema } from './project-policy.js';
 import { KitchenStore, privateDirectory } from './store.js';
-import { committedSnapshot } from './workspace.js';
+import { committedSnapshot, writeVerifiedChanges } from './workspace.js';
+import { readArtifact } from './artifacts.js';
+import { randomUUID } from 'node:crypto';
 
 const execute = promisify(execFile);
 const transactions = new WeakMap<KitchenStore, Promise<void>>();
@@ -58,6 +60,24 @@ export class ProjectSources {
   }
   async list(): Promise<ApprovedProject[]> { return Registry.parse(await this.store.read('projects.json') ?? { version: 1, projects: [] }).projects; }
   private save(projects: ApprovedProject[]): Promise<void> { return this.store.save('projects.json', Registry.parse({ version: 1, projects })); }
+  /** Chief-selected destination and remote; never callable from peer task data. Destination must be new. */
+  async clone(id: string, remote: string, directory: string, options: { branch?: string } = {}): Promise<ApprovedProject> {
+    ProjectIdSchema.parse(id); sourceRemote(remote); if (options.branch) sourceBranch(options.branch);
+    if (!isAbsolute(directory)) throw new Error('Choose an absolute project folder');
+    if ((await this.list()).some(project => project.id === id)) throw new Error('Project already registered');
+    await mkdir(directory, { mode: 0o700 });
+    try {
+      const root = await realpath(directory);
+      await this.run(root, ['clone', '--quiet', '--no-checkout', '--no-recurse-submodules', ...(options.branch ? ['--branch', options.branch] : []), '--', remote, '.'], true);
+      await mkdir(join(root, '.git', 'info'), { recursive: true, mode: 0o700 });
+      await writeFile(join(root, '.git', 'info', 'attributes'), '* -filter -text -eol -ident -working-tree-encoding\n', { mode: 0o600 });
+      const base = await this.run(root, ['rev-parse', 'HEAD'], false), taskId = randomUUID();
+      const snapshot = await committedSnapshot(root, base, taskId);
+      await this.run(root, ['read-tree', base], false);
+      await writeVerifiedChanges(root, await readArtifact(snapshot.bytes, { taskId, baseCommit: base }));
+      return await this.add(id, root, { ...(options.branch ? { branch: options.branch } : {}) });
+    } catch (error) { await rm(directory, { recursive: true, force: true }); throw error; }
+  }
   async add(id: string, directory: string, options: { branch?: string; local?: boolean; remoteName?: string } = {}): Promise<ApprovedProject> {
     return this.transaction(()=>this.addPinned(id,directory,options));
   }

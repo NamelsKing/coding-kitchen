@@ -15,12 +15,12 @@ export async function git(cwd: string, args: string[]): Promise<Buffer> {
   return result.stdout;
 }
 export async function cleanBase(repository: string, expected?: string): Promise<string> {
-  const root = (await git(repository, ['rev-parse', '--show-toplevel'])).toString().trim();
+  const root = (await cleanTaskGit(repository, ['rev-parse', '--show-toplevel'])).toString().trim();
   if (resolve(repository) !== resolve(root)) throw new Error('Use the repository root for a coding recipe');
-  const base = (await git(repository, ['rev-parse', 'HEAD'])).toString().trim();
+  const base = (await cleanTaskGit(repository, ['rev-parse', 'HEAD'])).toString().trim();
   if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base)) throw new Error('Repository needs a committed base');
   if (expected && base !== expected) throw new Error('Repository HEAD no longer matches the task base');
-  if ((await git(repository, ['status', '--porcelain=v1', '--untracked-files=all'])).length) throw new Error('Repository must be clean before sending or applying a task');
+  if ((await cleanTaskGit(repository, ['status', '--porcelain=v1', '--untracked-files=all'])).length) throw new Error('Repository must be clean before sending or applying a task');
   return base;
 }
 
@@ -34,7 +34,7 @@ export async function sourceSnapshot(repository: string, taskId: string): Promis
 /** Read immutable blobs only; no checkout, filters, hooks or host branch changes. */
 export async function committedSnapshot(repository: string, base: string, taskId: string): Promise<{ bytes: Buffer; base: string; paths: string[] }> {
   if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base)) throw new Error('Invalid committed source base');
-  const entries = (await git(repository, ['ls-tree', '-rz', '--full-tree', base])).toString('utf8').split('\0').filter(Boolean);
+  const entries = (await cleanTaskGit(repository, ['ls-tree', '-rz', '--full-tree', base])).toString('utf8').split('\0').filter(Boolean);
   if (entries.length > MAX_ARTIFACT_FILES) throw new Error(`Snapshot exceeds ${MAX_ARTIFACT_FILES} files; select a smaller repository`);
   const files: ChangeFile[] = [];
   let total = 0;
@@ -42,11 +42,11 @@ export async function committedSnapshot(repository: string, base: string, taskId
     const match = /^(\d+) blob ([a-f0-9]+)\t([\s\S]+)$/.exec(entry);
     if (!match || !['100644', '100755'].includes(match[1]!)) throw new Error('Snapshot cannot contain symlinks or submodules');
     const name = safeRelativePath(match[3]!);
-    const size = Number((await git(repository, ['cat-file', '-s', match[2]!])).toString());
+    const size = Number((await cleanTaskGit(repository, ['cat-file', '-s', match[2]!])).toString());
     if (size > MAX_FILE_BYTES) throw new Error(`Snapshot file exceeds size limit: ${name}`);
     total += size;
     if (total > MAX_ARTIFACT_BYTES - MAX_ARTIFACT_FILES * 1024 - 65_536) throw new Error('Snapshot exceeds total size limit');
-    files.push({ path: name, bytes: await git(repository, ['cat-file', 'blob', match[2]!]), executable: match[1] === '100755' });
+    files.push({ path: name, bytes: await cleanTaskGit(repository, ['cat-file', 'blob', match[2]!]), executable: match[1] === '100755' });
   }
   return { bytes: await packChanges({ taskId, baseCommit: base, comment: 'Committed source snapshot', patch: Buffer.alloc(0), files }), base, paths: files.map(file => file.path) };
 }
@@ -58,9 +58,9 @@ function taskGitEnvironment(): NodeJS.ProcessEnv {
     GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null', GIT_CONFIG_COUNT: '0', GIT_ATTR_NOSYSTEM: '1',
     GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat' };
 }
-const safeGitOptions = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'diff.external=', '-c', 'core.attributesFile=/dev/null', '-c', 'init.templateDir=', '-c', 'core.autocrlf=false'];
-async function cleanTaskGit(cwd: string, args: string[]): Promise<Buffer> {
-  const result = await execute('git', [...safeGitOptions, ...args], { cwd, shell: false, encoding: 'buffer', maxBuffer: 20 * 1024 * 1024, timeout: 30_000, env: taskGitEnvironment() });
+const safeGitOptions = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'diff.external=', '-c', 'core.attributesFile=/dev/null', '-c', 'init.templateDir=', '-c', 'core.autocrlf=false', '-c', 'uploadpack.packObjectsHook='];
+export async function cleanTaskGit(cwd: string, args: string[], extraEnv: NodeJS.ProcessEnv = {}): Promise<Buffer> {
+  const result = await execute('git', ['--no-replace-objects', ...safeGitOptions, ...args], { cwd, shell: false, encoding: 'buffer', maxBuffer: 20 * 1024 * 1024, timeout: 30_000, env: { ...taskGitEnvironment(), ...extraEnv } });
   return result.stdout;
 }
 async function taskGit(workspace: TaskWorkspace, args: string[]): Promise<Buffer> {
@@ -138,7 +138,7 @@ async function assertSafeParents(root: string, name: string): Promise<void> {
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   }
 }
-async function writeVerifiedChanges(root: string, artifact: VerifiedArtifact): Promise<void> {
+export async function writeVerifiedChanges(root: string, artifact: VerifiedArtifact): Promise<void> {
   // Apply the manifest's verified file map, never arbitrary patch instructions.
   for (const name of [...artifact.manifest.deleted, ...artifact.manifest.files.map(item => item.path)]) {
     await assertSafeParents(root, name);

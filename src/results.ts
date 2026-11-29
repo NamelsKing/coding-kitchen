@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import type { Task } from './tasks.js';
 import { readArtifact } from './artifacts.js';
 import { readFilesArtifact } from './files.js';
+import { recipeChanges } from './recipe-worktree.js';
 /** Explicit local export only. Never unpacks or applies remote files into a project. */
 export async function exportTaskResult(task: Task, directory: string): Promise<void> {
   if (task.state !== 'done') throw new Error('Task has no completed result');
@@ -13,7 +14,9 @@ export async function exportTaskResult(task: Task, directory: string): Promise<v
     if (task.kind === 'files') { await readFilesArtifact(bytes, task.id); result = { name: 'files.tar', bytes }; }
     else {
       if (!task.baseCommit) throw new Error('Code task has no committed base');
-      const verified = await readArtifact(bytes, { taskId: task.id, baseCommit: task.baseCommit });
+      const verified = task.recipeWorktree && task.application?.state === 'applied'
+        ? await recipeChanges(task.recipeWorktree, task.id, task.recipeWorktree.base)
+        : await readArtifact(bytes, { taskId: task.id, baseCommit: task.baseCommit });
       result = { name: 'changes.patch', bytes: verified.patch };
     }
   }

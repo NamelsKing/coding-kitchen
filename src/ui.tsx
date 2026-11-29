@@ -14,8 +14,8 @@ import { activeRecipe, outputWindow, recipeOutput, reconcileNavigation, rowWindo
 export { sessionView } from './view.js';
 export type { DashboardView } from './view.js';
 
-const tint = (state: string): string => state === 'done' ? 'green' : ['failed', 'cancelled'].includes(state) ? 'red' : state === 'cooking' ? 'yellow' : 'cyan';
-const states: Record<string, string> = { cooking: 'working', done: 'done', offered: 'offered', queued: 'queued', interrupted: 'interrupted', failed: 'failed', declined: 'declined', cancelled: 'cancelled', available: 'available' };
+const tint = (state: string): string => ['done', 'awaiting follow-up', 'closed'].includes(state) ? 'green' : ['failed', 'cancelled', 'conflict'].includes(state) ? 'red' : state === 'cooking' ? 'yellow' : 'cyan';
+const states: Record<string, string> = { cooking: 'working', done: 'done', 'awaiting follow-up': 'stage done', closed: 'closed', conflict: 'needs review', offered: 'offered', queued: 'queued', interrupted: 'interrupted', failed: 'failed', declined: 'declined', cancelled: 'cancelled', available: 'available' };
 function RecipeTable({ view, panel, nav, capacity }: { view: DashboardView; panel: 'outgoing' | 'incoming'; nav: Navigation; capacity: number }): React.JSX.Element {
   const all = taskRows(view, panel), page = rowWindow(all, nav.rows[panel], capacity, nav.offsets?.[panel]), selected = page.index, focus = nav.panel === panel && !nav.composing;
   return <Box flexDirection="column" borderStyle="round" borderColor={focus ? 'cyan' : 'gray'} paddingX={1} height={tableHeight(all.length, capacity)}>
@@ -26,7 +26,7 @@ function RecipeTable({ view, panel, nav, capacity }: { view: DashboardView; pane
       <Box width={7}><Text dimColor>{task.day === 'TODAY' ? 'today' : task.day.slice(5)}</Text></Box>
       <Box width={13}><Text color={tint(task.state)} wrap="truncate-end">{states[task.state]}</Text></Box>
       <Box width={11}><Text wrap="truncate-end">{task.counterparty}</Text></Box>
-      <Box flexShrink={1}><Text bold={focus && selected === page.offset + i} wrap="truncate-end">{task.title}</Text></Box>
+      <Box flexShrink={1}><Text bold={focus && selected === page.offset + i} wrap="truncate-end">{task.stage ? `[${task.stage}] ` : ''}{task.title}</Text></Box>
     </Box>) : <Text dimColor>{panel === 'outgoing' ? 'No requests yet. Press n to send a task.' : 'Offers and available work appear here.'}</Text>}
     <Text dimColor>{page.range}{all.length ? ` · selected ${selected + 1}` : ''}</Text>
   </Box>;
@@ -62,7 +62,7 @@ function Invite({ view, nav }: { view: DashboardView; nav: Navigation }): React.
 function Help(): React.JSX.Element {
   return <Box flexDirection="column" borderStyle="round" borderColor="cyan" paddingX={1} minHeight={24}>
     <Text bold color="cyan">KITCHEN CONTROLS</Text><Text dimColor>Esc returns to tasks</Text>
-    <Text>{'\nTab / ← →    switch tasks / cooks\n↑ ↓          select · v Response/Result · e export\nPgUp/PgDn    page · Home/End first/last\nCtrl+↑/↓     output · Ctrl+Home/End start/end\nn / /        new task / command · Esc back\ns / i / ?    Settings / Invite / Help\n\nIncoming: a accept · d decline · c claim\nOutgoing: o assign cook · h handoff\nCooks: a approve · l prepare /lock\n\n/show ID        select · /cancel ID cancel\n/apply|/pr ID yes  reviewed code actions\n/hours N|unlimited · /recovery auto|manual\n/vote ID yes|no membership vote\n/files | /question  file or text tasks\n/quit           close this instance'}</Text>
+    <Text>{'\nTab / ← →    tasks / cooks · ↑↓ select\nPgUp/PgDn    page · Home/End first/last\nv            Response / Result · e export\nCtrl+↑/↓     output · Ctrl+Home/End start/end\nn / /        new task / command · Esc back\ns / i / ?    Settings / Invite / Help\n\nIncoming: a accept · d decline · c claim\nOutgoing: f follow-up · x close · o assign · h handoff\nCooks: a approve · l prepare /lock\n\n/followup ID TEXT · /close ID\n/stage ID N history · /show ID current stage\n/cancel ID · /apply ID yes · /pr ID yes\n/hours N|unlimited · /recovery auto|manual\n/vote ID yes|no · /files · /question\n/quit closes this instance'}</Text>
   </Box>;
 }
 export function Dashboard({ view, navigation = initialNavigation(), input = '', columns = 112, rows: terminalRows = 44, interactive = false }: {
@@ -78,7 +78,7 @@ export function Dashboard({ view, navigation = initialNavigation(), input = '', 
   const chars = Array.from(input), caret = Math.min(nav.cursor, chars.length), start = Math.max(0, caret - (columns - 18));
   const before = chars.slice(start, caret).join('').replaceAll('\n', '↵'), at = (chars[caret] ?? ' ').replaceAll('\n', '↵'), after = chars.slice(caret + 1, start + columns - 12).join('').replaceAll('\n', '↵');
   const cookActions = chosenCook?.pending ? 'a approve selected cook · i Invite' : chosenCook && chosenCook.key !== view.key ? `Enter send a task to ${chosenCook.name} · i Invite` : 'i Invite · l prepare kitchen lock';
-  const actions = nav.screen !== 'dashboard' ? 'Esc back · / commands' : nav.panel === 'cooks' ? cookActions : selectedTask?.state === 'offered' && nav.panel === 'incoming' ? 'a accept · d decline' : selectedTask?.state === 'available' ? 'c claim task' : selectedTask?.state === 'done' && nav.panel === 'outgoing' && selectedTask.kind === 'code' ? 'v Response/Result · e export · /apply ID yes · /pr ID yes' : selectedTask?.state === 'done' && nav.panel === 'outgoing' ? 'v Response/Result · e export result' : nav.panel === 'outgoing' ? 'o assign cook · h handoff · / for commands' : '/ for task commands';
+  const actions = nav.screen !== 'dashboard' ? 'Esc back · / commands' : nav.panel === 'cooks' ? cookActions : selectedTask?.stage && nav.panel === 'outgoing' && selectedTask.state === 'awaiting follow-up' ? 'f follow-up · x close recipe · v Response/Result · e export' : selectedTask?.state === 'conflict' ? 'Result retained · /apply ID yes to retry after resolving local edits' : selectedTask?.state === 'closed' ? 'Recipe closed · v Response/Result · e export' : selectedTask?.state === 'offered' && nav.panel === 'incoming' ? 'a accept · d decline' : selectedTask?.state === 'available' ? 'c claim task' : selectedTask?.state === 'done' && nav.panel === 'outgoing' && selectedTask.kind === 'code' ? 'v Response/Result · e export · /apply ID yes · /pr ID yes' : selectedTask?.state === 'done' && nav.panel === 'outgoing' ? 'v Response/Result · e export result' : nav.panel === 'outgoing' ? 'o assign cook · h handoff · / for commands' : '/ for task commands';
   return <Box flexDirection="column" width={columns} paddingX={1}>
     <Box marginBottom={1} gap={2}>
       <PixelSprite pixels={CHEF_HEAD_PIXELS} />
@@ -142,6 +142,7 @@ export function LiveDashboard({ session, gate, onCommand, clipboardReader = read
   const [, refresh] = useState(0), [nav, setNav] = useState(initialNavigation), [notice, setNotice] = useState(''), [repository, setRepository] = useState<string | null>(null), [selected, setSelected] = useState<string | null>(null), [titleShared, setTitleShared] = useState(false), [destinationName, setDestinationName] = useState<string | null>(null), [taskMode, setTaskMode] = useState('question');
   const [size, setSize] = useState(() => ({ columns: process.stdout.columns || 112, rows: process.stdout.rows || 44 }));
   const [projectId, setProjectId] = useState<string | undefined>();
+  const [stageDetail, setStageDetail] = useState<CommandResult['stageDetail']>();
   useEffect(() => {
     const change = (): void => refresh(n => n + 1), message = (text: string): void => setNotice(terminalText(text));
     session.on('change', change); session.on('notice', message); gate.on('change', change);
@@ -151,6 +152,10 @@ export function LiveDashboard({ session, gate, onCommand, clipboardReader = read
     return () => { clearInterval(timer); session.off('change', change); session.off('notice', message); gate.off('change', change); process.stdout.off('resize', resize); };
   }, [session, gate]);
   const view = sessionView(session, notice, repository, selected, titleShared, taskMode);
+  if (stageDetail) {
+    const recipe = view.recipes.find(row => row.id === stageDetail.id);
+    if (recipe) { recipe.text = stageDetail.text; recipe.resultInfo = stageDetail.resultInfo; }
+  }
   view.destinationName = destinationName;
   if (projectId) view.projectId = projectId;
   if (nav.screen === 'invite' && nav.revealInvite) view.inviteCode = encodeInvite(session.membership.invite);
@@ -172,6 +177,7 @@ export function LiveDashboard({ session, gate, onCommand, clipboardReader = read
     setNav(current => ({ ...current, composing: keepComposer, input: '' })); setNotice('Working…');
     void onCommand(command).then(result => {
       setNotice(terminalText(result.notice ?? 'Ready.'));
+      setStageDetail(result.stageDetail);
       if (result.taskMode) setTaskMode(result.taskMode);
       if (result.projectId) setProjectId(result.projectId);
       if ('repository' in result) setRepository(result.repository ?? null);
