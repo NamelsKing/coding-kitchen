@@ -220,8 +220,8 @@ test('the chief may cancel an offered stage and close its recipe on both partici
   try {
     const [chief, cook] = s.engines as [TaskEngine, TaskEngine, TaskEngine];
     const task = await chief.submit('not started', { worker: cook.key }); await until(() => cook.tasks.has(task.id));
-    await chief.cancel(task.id); await until(() => cook.tasks.get(task.id)!.state === 'cancelled');
-    await chief.closeRecipe(task.id); await until(() => cook.tasks.get(task.id)!.closed === true);
+    await chief.cancel(task.id); await until(() => !cook.tasks.has(task.id));
+    await chief.closeRecipe(task.id); await cook.checkHealth(); assert.equal(cook.tasks.has(task.id), false);
     assert.equal(task.closed, true); assert.equal(s.calls(), 0);
   } finally { await s.close(); }
 });

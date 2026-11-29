@@ -4,7 +4,8 @@ import { digest, sign, verify, type Identity, type PeerKey } from './identity.js
 
 const Key = z.string().regex(/^[a-f0-9]{64}$/);
 const Signature = z.string().regex(/^[a-f0-9]{128}$/);
-const Name = z.string().trim().min(1).max(48).regex(/^[^\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]+$/);
+export const CookNameSchema = z.string().trim().min(1).max(48).regex(/^[^\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]+$/);
+const Name = CookNameSchema;
 export const MemberSchema = z.object({ key: Key, name: Name }).strict();
 export type Member = z.infer<typeof MemberSchema>;
 const GenesisBodySchema = z.object({ version: z.literal(1), kitchenId: Key, name: Name, creator: MemberSchema }).strict();

@@ -70,9 +70,9 @@ export function sessionView(session: KitchenSession, notice = '', repository: st
       const quotaText = cook.key === own ? allowance == null ? 'unknown' : `${allowance}%` : online && peer.presence.remainingPercent != null ? `${peer.presence.remainingPercent}%` : '';
       const minutes = cook.key === own ? budget ? budget.remainingMs === null ? null : budget.remainingMs / 60_000 : undefined : online ? peer.presence.dailyMinutesRemaining : undefined;
       const hoursText = minutes === undefined ? '' : minutes === null ? 'hours unlimited' : `${(minutes / 60).toFixed(1)} h today`;
-      return { ...cook, status: cook.key === own ? 'you' : !online ? 'offline' : peer.presence.accepting === false ? 'unavailable' : peer.presence.busy ? 'working' : peer.presence.auto ? 'auto · ready' : 'manual · ready',
+      return { ...cook, name: terminalText(cook.name), status: cook.key === own ? 'you' : !online ? 'offline' : peer.presence.accepting === false ? 'unavailable' : peer.presence.busy ? 'working' : peer.presence.auto ? 'auto · ready' : 'manual · ready',
         allowance: [quotaText, hoursText].filter(Boolean).join(' · ') || 'private' };
-    }).concat([...session.joining].filter(([key]) => !session.membership.has(key)).map(([key, name]) => ({ key, name, status: 'awaiting admission', allowance: 'not connected', pending: true }))),
+    }).concat([...session.joining].filter(([key]) => !session.membership.has(key)).map(([key, name]) => ({ key, name: terminalText(name), status: 'awaiting admission', allowance: 'not connected', pending: true }))),
     recipes, proposals: [...session.proposals].map(([id, p]) => ({ id, summary: p.proposal.body.action.type, votes: p.votes.length })),
     notice: notice || (engine.harness.executionReady === false ? engine.harness.executionNote ?? 'Execution disabled: verify the runtime, sign in separately and configure cook project policy.' : ''), repository: repository ? basename(repository) : null, selected, permission: null,
     // Default view snapshots are safe to capture. Fetch the private invite only for an explicit local reveal/copy.

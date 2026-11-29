@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { z } from 'zod';
 import { digest, type PeerKey } from './identity.js';
-import { Membership, ProposalSchema, VoteSchema, type Proposal, type Vote, type MembershipAction } from './membership.js';
+import { CookNameSchema, Membership, ProposalSchema, VoteSchema, type Proposal, type Vote, type MembershipAction } from './membership.js';
 import { KitchenNetwork, type NetworkOptions, type PublicControl } from './network.js';
 import { KitchenStore, type Settings } from './store.js';
 import { AcpHarness, unknownAllowance, type Harness } from './harness.js';
@@ -59,6 +59,7 @@ export class KitchenSession extends EventEmitter {
   private savedSettings = '';
   private savedMembership = '';
   rememberCandidate(key: PeerKey, name: string, direct = false): void {
+    name = CookNameSchema.parse(name);
     if (this.membership.has(key) || (!direct && this.directCandidates.has(key))) return;
     if (!this.joining.has(key) && this.joining.size >= MAX_PENDING_CANDIDATES) {
       // A suggestion may concern an offline cook. Keep directly connected applicants first.
@@ -167,7 +168,7 @@ export class KitchenSession extends EventEmitter {
   }
   stop(): Promise<void> {
     if (this.stopping) return this.stopping;
-    this.closing = true; this.engine.quiesce();
+    this.closing = true; this.store.quiesce(); this.engine.quiesce();
     return this.stopping = this.stopSession();
   }
   private async stopSession(): Promise<void> {
@@ -177,6 +178,7 @@ export class KitchenSession extends EventEmitter {
       try { await this.network.stop(); } catch (error) { networkError = error; }
       await this.starting?.catch(() => {});
       await Promise.allSettled(this.membershipWork);
+      await this.store.drainOperations();
       await this.engine.stop(); await this.serial; await this.persist();
       this.store.logs.record('session.stopped');
       if (networkError) throw networkError;

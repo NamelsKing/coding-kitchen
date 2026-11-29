@@ -7,7 +7,7 @@ export const TaskSchema = z.object({
   id: z.string().uuid(), attempt: z.string().uuid(), requester: Key, worker: Key.optional(),
   kind: z.enum(['question', 'code', 'files']), title: z.string().max(120), shareTitle: z.boolean(),
   projectId: ProjectIdSchema.optional(),
-  stage: z.number().int().min(1).max(64).optional(), closed: z.boolean().optional(),
+  accepted: z.boolean().optional(), stage: z.number().int().min(1).max(64).optional(), closed: z.boolean().optional(),
   recipeWorktree: RecipeWorktreeSchema.optional(),
   application: z.object({ state: z.enum(['pending', 'applied', 'conflict']), digest: Key, commit: Base.optional(), backup: z.string().optional(), error: z.string().max(1000).optional() }).strict().optional(),
   history: z.array(z.object({ stage: z.number().int().min(1).max(64), attempt: z.string().uuid(), text: z.string().max(2000), state: z.string().max(20) }).strict()).max(63).optional(),

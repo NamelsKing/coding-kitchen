@@ -4,6 +4,7 @@
 import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { readBoundedLines, boundedWriter } from './contained-channel.mjs';
 const FEATURES = ['hooks','plugins','apps','browser_use','browser_use_external','computer_use','in_app_browser','multi_agent','multi_agent_v2','remote_plugin','enable_request_compression'];
 export const PRIVATE_CONFIG = Object.freeze({
   memories: { generate_memories: false, use_memories: false, dedicated_tools: false },
@@ -40,18 +41,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const child=spawn('/opt/kitchen/node_modules/.bin/codex',[...flags,...args],{stdio:appServer?['pipe','inherit','inherit']:'inherit'});
   child.on('error',()=>process.exit(1)); child.on('exit',(code)=>process.exit(code??1));
   if(appServer) {
-    const scope=readFileSync('/opt/kitchen/scope.txt','utf8'); let buffer='';
-    process.stdin.setEncoding('utf8'); child.stdin.on('error',()=>process.exit(1));
-    process.stdin.on('data',chunk=>{
-      buffer+=chunk;
-      if(Buffer.byteLength(buffer)>2*1024*1024){child.kill();process.exit(1)}
-      let end;
-      while((end=buffer.indexOf('\n'))>=0){
-        const line=buffer.slice(0,end);buffer=buffer.slice(end+1); if(!line.trim())continue;
-        try { if(!child.stdin.write(JSON.stringify(containedRequest(JSON.parse(line),scope))+'\n'))process.stdin.pause(); }
-        catch {child.kill();process.exit(1)}
-      }
-    });
-    child.stdin.on('drain',()=>process.stdin.resume()); process.stdin.on('end',()=>child.stdin.end());
+    const scope=readFileSync('/opt/kitchen/scope.txt','utf8');
+    const fail=()=>{child.kill();process.exit(1);};
+    const writer=boundedWriter(child.stdin,fail,{limit:4*1024*1024});
+    readBoundedLines(process.stdin,2*1024*1024,line=>{
+      if(line.trim())writer.write(Buffer.from(JSON.stringify(containedRequest(JSON.parse(line),scope))+'\n'));
+    },fail);
+    process.stdin.on('end',()=>writer.end());
   }
 }

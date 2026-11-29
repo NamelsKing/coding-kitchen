@@ -4,7 +4,7 @@ import Hyperswarm, { type NoiseSocket } from 'hyperswarm';
 import { z } from 'zod';
 import { FrameChannel, PEER_CHUNK_BYTES } from './framing.js';
 import { keyBytes, type Identity, type PeerKey } from './identity.js';
-import { kitchenTopic, Membership, ProposalSchema, VoteSchema } from './membership.js';
+import { CookNameSchema, kitchenTopic, Membership, ProposalSchema, VoteSchema } from './membership.js';
 
 const Key = z.string().regex(/^[a-f0-9]{64}$/);
 const TaskState = z.enum(['queued', 'offered', 'cooking', 'done', 'declined', 'cancelled', 'interrupted', 'failed']);
@@ -27,7 +27,7 @@ export const PublicControlSchema = z.discriminatedUnion('type', [
   SharedStatusSchema, PresenceSchema,
   z.object({ type: z.literal('governance.proposal'), proposal: ProposalSchema }).strict(),
   z.object({ type: z.literal('governance.vote'), proposal: ProposalSchema, vote: VoteSchema }).strict(),
-  z.object({ type: z.literal('governance.suggest'), key: Key, name: z.string().min(1).max(48) }).strict(),
+  z.object({ type: z.literal('governance.suggest'), key: Key, name: CookNameSchema }).strict(),
 ]);
 export type PublicControl = z.infer<typeof PublicControlSchema>;
 export const WIRE_VERSION = 4;
@@ -39,7 +39,7 @@ const MAX_HISTORY_BYTES = 4 * 1024 * 1024;
 const HistoryStart = z.object({ type: z.literal('membership.start'), size: z.number().int().min(2).max(MAX_HISTORY_BYTES), hash: Key }).strict();
 const HistoryChunk = z.object({ type: z.literal('membership.chunk'), index: z.number().int().nonnegative(), data: z.string().max(24_000).regex(/^[A-Za-z0-9+/]*={0,2}$/) }).strict();
 const HistoryEnd = z.object({ type: z.literal('membership.end') }).strict();
-const Join = z.object({ type: z.literal('join.request'), name: z.string().trim().min(1).max(48).regex(/^[^\x00-\x1f\x7f]+$/) }).strict();
+export const JoinRequestSchema = z.object({ type: z.literal('join.request'), name: CookNameSchema }).strict();
 const PRIVATE_TYPES = new Set(['recipe.close', 'task.offer', 'task.claim', 'task.accept', 'task.decline', 'task.policy.denied', 'task.payload', 'task.stream', 'task.result', 'task.cancel', 'task.checkpoint.request', 'task.checkpoint', 'task.ping', 'task.pong', 'task.delivery.offer', 'task.delivery.ready', 'task.delivery.ack', 'task.delivery.reject', 'transfer.start', 'transfer.chunk', 'transfer.end']);
 interface PeerConnection {
   key: PeerKey; channel: FrameChannel; hello: boolean; authorized: boolean; receivedJoin: boolean; sentJoin: boolean;
@@ -165,7 +165,7 @@ export class KitchenNetwork extends EventEmitter {
     }
     if (message.type === 'join.request') {
       if (peer.receivedJoin) throw new Error('Repeated admission request');
-      peer.receivedJoin = true; this.emit('join-request', { key: peer.key, name: Join.parse(raw).name }); return;
+      peer.receivedJoin = true; this.emit('join-request', { key: peer.key, name: JoinRequestSchema.parse(raw).name }); return;
     }
     if (!this.membership.has(this.identity.key) || !this.membership.has(peer.key)) throw new Error('Cook is not approved in the current roster');
     if (PRIVATE_TYPES.has(String(message.type))) { await this.dispatch('private', { from: peer.key, message: raw }); return; }
@@ -178,7 +178,7 @@ export class KitchenNetwork extends EventEmitter {
   isConnected(key: PeerKey): boolean { const peer = this.connections.get(key); return !!peer?.hello && peer.authorized && !peer.closed && this.membership.has(key); }
   connectedKeys(): PeerKey[] { return [...this.connections.values()].filter(peer => peer.hello && peer.authorized && !peer.closed && this.membership.has(peer.key)).map(peer => peer.key); }
   async requestAdmission(name: string): Promise<void> {
-    const message = Join.parse({ type: 'join.request', name });
+    const message = JoinRequestSchema.parse({ type: 'join.request', name });
     await Promise.all([...this.connections.values()].filter(peer => peer.hello && !peer.sentJoin).map(peer => {
       peer.sentJoin = true; return peer.channel.send(message);
     }));

@@ -132,7 +132,14 @@ export class AuditLog extends EventEmitter {
     await this.prune(size);
     const active = this.active!, info = await lstat(join(this.root, active.name));
     if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || info.ino !== active.ino || info.dev !== active.dev || info.size !== active.size) throw new Error();
-    await active.handle.writeFile(line); active.size += size; active.lines++;
+    try { await active.handle.writeFile(line); }
+    catch (error) {
+      // A failed write may already have appended bytes. Never append to that
+      // segment again; retain it for normal retention and start fresh later.
+      await this.closeSegment().catch(() => {});
+      throw error;
+    }
+    active.size += size; active.lines++;
   }
   async close(): Promise<void> {
     if (this.closing) return this.flush();

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { chmod, link, lstat, mkdir, open, readFile, rename, rm } from 'node:fs/promises';
 import type { DatabaseSync } from 'node:sqlite';
 import { join, resolve } from 'node:path';
@@ -50,8 +51,25 @@ export class KitchenStore {
   private lockToken: string | null = null;
   private ownership?: DatabaseSync;
   private writes = Promise.resolve();
+  private acceptingOperations = true;
+  private closing?: Promise<void>;
+  private operations = new Set<Promise<unknown>>();
+  private context = new AsyncLocalStorage<{ active: boolean }>();
+  operation<T>(action: () => Promise<T>): Promise<T> {
+    if (!this.acceptingOperations && !this.context.getStore()?.active) return Promise.reject(new Error('Kitchen store is closing'));
+    const token = { active: true };
+    const work = this.context.run(token, () => Promise.resolve().then(action)).finally(() => {
+      token.active = false; this.operations.delete(work);
+    });
+    this.operations.add(work); return work;
+  }
+  quiesce(): void { this.acceptingOperations = false; }
+  async drainOperations(): Promise<void> {
+    while (this.operations.size) await Promise.allSettled(this.operations);
+  }
   constructor(root: string, options: LogOptions = {}) { this.root = resolve(root); this.logs = new AuditLog(join(this.root, 'logs'), options); }
   async open(lock = true): Promise<void> {
+    if (this.closing) throw new Error('Kitchen store is closed; create a new store instance');
     await privateDirectory(this.root);
     if (!lock) { this.identity = await loadIdentity(this.root); return; }
     if (this.ownership) throw new Error('This state directory is already open in another kitchen process');
@@ -107,6 +125,7 @@ export class KitchenStore {
   saveSettings(settings: Settings): Promise<void> { return this.save('kitchen.json', SettingsSchema.parse(settings)); }
   save(name: string, value: unknown): Promise<void> {
     if (!/^[a-z0-9][a-z0-9.-]*\.json$/.test(name)) throw new Error('Invalid state record name');
+    if (this.closing && !this.context.getStore()?.active) return Promise.reject(new Error('Kitchen store is closing'));
     const snapshot = structuredClone(value);
     const next = this.writes.then(() => atomicJson(join(this.root, name), snapshot));
     this.writes = next.catch(() => {}); return next;
@@ -116,7 +135,12 @@ export class KitchenStore {
     try { return await readPrivateJson(join(this.root, name)); }
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; }
   }
-  async close(): Promise<void> {
+  close(): Promise<void> {
+    this.quiesce();
+    return this.closing ??= this.closeStore();
+  }
+  private async closeStore(): Promise<void> {
+    await this.drainOperations();
     await this.writes;
     if (!this.lockToken) return;
     try {

@@ -153,11 +153,11 @@ export function commandHandler(session: KitchenSession, gate: PermissionGate, qu
     } else throw new Error('Unknown command. /help lists the kitchen controls.');
     return { notice: 'Done.' };
   };
-  return async (line: string): Promise<CommandResult> => {
+  return (line: string): Promise<CommandResult> => session.store.operation(async () => {
     if (!line.trim()) return {};
     const word = line.startsWith('/') ? line.trim().split(/\s+/, 1)[0]!.slice(1) : 'submit';
     const command = (AUDIT_COMMANDS as readonly string[]).includes(word) ? word as AuditMetadata['command'] : 'unknown';
     try { const result = await execute(line); session.store.logs.record('command.finished', { command, outcome: 'success' }); return result; }
     catch (error) { session.store.logs.record('command.finished', { command, outcome: 'failure' }); throw error; }
-  };
+  });
 }

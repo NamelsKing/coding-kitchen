@@ -1,0 +1,29 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { git, preparePullRequest } from '../src/workspace.js';
+
+test('PR preparation does not activate configured filters and commits the exact file bytes', async () => {
+  const scratch = join(tmpdir(), 'codex-scratch', 'coding-kitchen'); await mkdir(scratch, { recursive: true });
+  const root = await mkdtemp(join(scratch, 'pr-filter-'));
+  try {
+    const repo = join(root, 'repo'); await mkdir(repo); await git(repo, ['init', '--quiet']);
+    await git(repo, ['config', 'user.name', 'Fixture']); await git(repo, ['config', 'user.email', 'fixture@localhost']);
+    await writeFile(join(repo, 'data.txt'), 'base\n'); await git(repo, ['add', '.']); await git(repo, ['commit', '--quiet', '-m', 'base']);
+    const base = (await git(repo, ['rev-parse', 'HEAD'])).toString().trim();
+    const sentinel = join(root, 'filter-ran'), script = join(root, 'filter.cjs');
+    await writeFile(script, `require('fs').writeFileSync(${JSON.stringify(sentinel)},'ran');process.exit(87);`);
+    const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
+    await git(repo, ['config', 'filter.fixture.clean', `${quote(process.execPath)} ${quote(script)}`]);
+    await git(repo, ['config', 'filter.fixture.smudge', `${quote(process.execPath)} ${quote(script)}`]);
+    await git(repo, ['config', 'filter.fixture.required', 'true']);
+    await writeFile(join(repo, '.gitattributes'), '* filter=fixture text eol=lf\n');
+    const bytes = Buffer.from('changed\r\n'); await writeFile(join(repo, 'data.txt'), bytes);
+    await preparePullRequest(repo, { branch: 'kitchen/fixture', title: 'Exact files', paths: ['data.txt', '.gitattributes'], expectedBase: base });
+    await assert.rejects(readFile(sentinel));
+    assert.deepEqual(await git(repo, ['show', 'HEAD:data.txt']), bytes);
+    assert.equal((await git(repo, ['branch', '--show-current'])).toString().trim(), 'kitchen/fixture');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

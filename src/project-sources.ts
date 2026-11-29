@@ -57,13 +57,18 @@ export const nativeSourceGit: SourceGit = async (directory, args, authenticate) 
 export class ProjectSources {
   constructor(private store: KitchenStore, private run: SourceGit = nativeSourceGit) {}
   private transaction<T>(action:()=>Promise<T>):Promise<T> {
-    const next=(transactions.get(this.store)??Promise.resolve()).then(action);
-    transactions.set(this.store,next.then(()=>{},()=>{}));return next;
+    return this.store.operation(() => {
+      const next=(transactions.get(this.store)??Promise.resolve()).then(action);
+      transactions.set(this.store,next.then(()=>{},()=>{}));return next;
+    });
   }
   async list(): Promise<ApprovedProject[]> { return Registry.parse(await this.store.read('projects.json') ?? { version: 1, projects: [] }).projects; }
   private save(projects: ApprovedProject[]): Promise<void> { return this.store.save('projects.json', Registry.parse({ version: 1, projects })); }
   /** Chief-selected destination and remote; never callable from peer task data. Destination must be new. */
   async clone(id: string, remote: string, directory: string, options: { branch?: string } = {}): Promise<ApprovedProject> {
+    return this.store.operation(() => this.clonePinned(id, remote, directory, options));
+  }
+  private async clonePinned(id: string, remote: string, directory: string, options: { branch?: string }): Promise<ApprovedProject> {
     ProjectIdSchema.parse(id); sourceRemote(remote); if (options.branch) sourceBranch(options.branch);
     if (!isAbsolute(directory)) throw new Error('Choose an absolute project folder');
     if ((await this.list()).some(project => project.id === id)) throw new Error('Project already registered');
@@ -180,15 +185,19 @@ export class ProjectSources {
       const next = Project.parse({ ...project, lastCommit: base, lastSyncedAt: new Date().toISOString() });
       await this.save((await this.list()).map(p => p.id === id ? next : p));
       let released: Promise<void> | undefined;
-      return { project: next, repository, base, release: () => released ??= disposable ? rm(disposable, { recursive: true, force: true }).then(() => { this.mirrorState().active.delete(disposable!); }) : Promise.resolve() };
+      return { project: next, repository, base, release: () => released ??= this.store.operation(async () => {
+        if (disposable) { await rm(disposable, { recursive: true, force: true }); this.mirrorState().active.delete(disposable); }
+      }) };
     } catch (error) {
       if (disposable) { await rm(disposable, { recursive: true, force: true }); this.mirrorState().active.delete(disposable); }
       throw error;
     }
   }
   async snapshot(id: string, taskId: string): Promise<{ bytes: Buffer; base: string; paths: string[] }> {
-    const source = await this.sync(id);
-    try { return await committedSnapshot(source.repository, source.base, taskId); }
-    finally { await source.release(); }
+    return this.store.operation(async () => {
+      const source = await this.sync(id);
+      try { return await committedSnapshot(source.repository, source.base, taskId); }
+      finally { await source.release(); }
+    });
   }
 }

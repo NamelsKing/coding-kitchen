@@ -4,7 +4,7 @@ import http from 'node:http';
 import https from 'node:https';
 import {spawn,execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {rootChannel} from './contained-channel.mjs';
+import {rootChannel,boundedWriter} from './contained-channel.mjs';
 import {createContainedProxy} from './contained-proxy.mjs';
 const execute=promisify(execFile),mode=process.argv[2];
 if(process.getuid()!==0||!['acp','probe'].includes(mode))process.exit(2);
@@ -39,7 +39,8 @@ try{
   for(const [name,value]of Object.entries(env))args.push('--setenv',name,value);
   args.push('--','/usr/local/bin/node','/opt/kitchen/contained-entry.mjs',mode);
   worker=spawn('/usr/bin/prlimit',['--nproc=128','--nofile=256','--core=0','--','/usr/bin/bwrap',...args],{uid:1000,gid:1000,detached:true,stdio:['pipe','pipe','pipe','pipe']});
-  channel=rootChannel(worker.stdout,worker.stdin,socket,chunk=>process.stdout.write(chunk),()=>{stop();process.exit(1)});
+  const decoded=boundedWriter(process.stdout,()=>{stop();process.exit(1)});
+  channel=rootChannel(worker.stdout,worker.stdin,socket,chunk=>decoded.write(chunk),()=>{decoded.close();stop();process.exit(1)});
   worker.stderr.resume();if(mode==='probe')worker.stderr.pipe(process.stderr);worker.on('error',()=>{});
   const info=await new Promise((resolve,reject)=>{let text='';const timer=setTimeout(()=>reject(Error('Namespace startup failed')),6000);worker.stdio[3].on('data',chunk=>{text+=chunk;if(text.length>4096){clearTimeout(timer);reject(Error('Bad namespace info'));return}try{const value=JSON.parse(text);if(Number.isSafeInteger(value['child-pid'])){clearTimeout(timer);resolve(value)}}catch{}});worker.once('exit',()=>{clearTimeout(timer);reject(Error('Namespace startup failed'))});});
   const initial=await fs.readlink('/proc/self/ns/net'),pid=info['child-pid'];let changed=false;

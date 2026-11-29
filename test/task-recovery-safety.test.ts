@@ -303,9 +303,9 @@ test('a repeated recipe closure and regular health pass perform no recipe writes
     const [chief, cook] = s.engines as [TaskEngine, TaskEngine];
     const task = await chief.submit('Close the offer', { worker: cook.key });
     await until(() => cook.tasks.has(task.id));
-    await chief.cancel(task.id); await until(() => cook.tasks.get(task.id)!.state === 'cancelled');
+    await chief.cancel(task.id); await until(() => !cook.tasks.has(task.id));
     await chief.closeRecipe(task.id);
-    await until(() => cook.tasks.get(task.id)!.closed === true);
+    await cook.checkHealth(); assert.equal(cook.tasks.has(task.id), false);
     await cook.checkHealth();
     const store = s.stores[1]!, save = store.save.bind(store), writes: string[] = [];
     store.save = (name, data) => { writes.push(name); return save(name, data); };

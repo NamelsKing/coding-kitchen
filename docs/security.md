@@ -55,6 +55,9 @@
   Live text is a bounded best-effort preview; the complete confirmed response is
   transferred separately. Incoming checkpoint candidates are not reused until
   their final receipt and file provenance have been verified.
+  Incoming history is capped per requester and leaves capacity for local work;
+  cancelled offers that were never accepted do not consume durable recipe slots.
+  Discovery retains bounded, expiring queues per sender and purges revoked peers.
 
 See [harness setup and truthful allowance support](harnesses.md). Container
 account allowance stays **unknown**; host-account quotas are not reused.

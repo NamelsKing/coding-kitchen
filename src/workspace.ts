@@ -187,18 +187,48 @@ export async function applyArtifact(repository: string, artifact: VerifiedArtifa
   return backup;
 }
 
-export async function createPullRequest(repository: string, options: { branch: string; title: string; bodyFile: string; paths: string[]; expectedBase: string }): Promise<string> {
+async function pullRequestGit(repository: string): Promise<(args: string[]) => Promise<Buffer>> {
+  let configured = '';
+  try { configured = (await git(repository, ['config', '--name-only', '--get-regexp', '^filter\\.'])).toString(); }
+  catch (error) { if ((error as { code?: number }).code !== 1) throw error; }
+  const filters = new Set<string>();
+  for (const key of configured.split('\n').filter(Boolean)) {
+    const match = /^filter\.(.+)\.(?:clean|smudge|process|required)$/i.exec(key);
+    if (!match) continue;
+    if (!/^[a-zA-Z0-9_.-]{1,128}$/.test(match[1]!)) throw new Error('Unsupported Git filter configuration for safe PR creation');
+    filters.add(match[1]!);
+  }
+  const options = ['-c', 'commit.gpgSign=false', ...[...filters].flatMap(name =>
+    ['-c', `filter.${name}.clean=`, '-c', `filter.${name}.smudge=`, '-c', `filter.${name}.process=`, '-c', `filter.${name}.required=false`])];
+  return args => git(repository, [...options, ...args]);
+}
+
+export async function preparePullRequest(repository: string, options: { branch: string; title: string; paths: string[]; expectedBase: string }): Promise<void> {
   if (!/^kitchen\/[a-zA-Z0-9._/-]+$/.test(options.branch) || options.branch.includes('..')) throw new Error('Use a kitchen/ branch name');
-  if ((await git(repository, ['rev-parse', 'HEAD'])).toString().trim() !== options.expectedBase) throw new Error('Repository HEAD no longer matches the recipe base');
-  const dirty = [...(await git(repository, ['diff', '--no-ext-diff', '--no-textconv', '--name-only', '-z', 'HEAD'])).toString().split('\0'),
-    ...(await git(repository, ['ls-files', '--others', '--exclude-standard', '-z'])).toString().split('\0')].filter(Boolean);
+  const run = await pullRequestGit(repository);
+  if ((await run(['rev-parse', 'HEAD'])).toString().trim() !== options.expectedBase) throw new Error('Repository HEAD no longer matches the recipe base');
+  const dirty = [...new Set([...(await run(['diff', '--no-ext-diff', '--no-textconv', '--name-only', '-z', 'HEAD'])).toString().split('\0'),
+    ...(await run(['ls-files', '--others', '--exclude-standard', '-z'])).toString().split('\0')].filter(Boolean))];
   if (!dirty.length) throw new Error('No changes to commit');
   const allowed = new Set(options.paths.map(safeRelativePath));
   if (dirty.some(path => !allowed.has(path))) throw new Error('Unrelated changes exist; PR creation only commits this recipe');
-  await git(repository, ['switch', '-c', options.branch]);
-  await git(repository, ['add', '--', ...dirty]);
-  await git(repository, ['commit', '--no-gpg-sign', '-m', options.title]);
-  await git(repository, ['push', '-u', 'origin', options.branch]);
+  await run(['switch', '-c', options.branch]);
+  for (const path of dirty) {
+    await assertSafeParents(repository, path);
+    const info = await lstat(join(repository, path)).catch(error => { if (error.code !== 'ENOENT') throw error; return undefined; });
+    if (!info) { await run(['update-index', '--force-remove', '--', path]); continue; }
+    if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1) throw new Error('PR destination is not a regular file');
+    const hash = (await run(['hash-object', '--no-filters', '-w', '--', path])).toString().trim();
+    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(hash)) throw new Error('Git did not return a file hash');
+    await run(['update-index', '--add', '--cacheinfo', `${info.mode & 0o111 ? '100755' : '100644'},${hash},${path}`]);
+  }
+  await run(['commit', '--no-gpg-sign', '-m', options.title]);
+}
+
+export async function createPullRequest(repository: string, options: { branch: string; title: string; bodyFile: string; paths: string[]; expectedBase: string }): Promise<string> {
+  await preparePullRequest(repository, options);
+  const run = await pullRequestGit(repository);
+  await run(['push', '-u', 'origin', options.branch]);
   const result = await execute('gh', ['pr', 'create', '--head', options.branch, '--title', options.title, '--body-file', options.bodyFile], { cwd: repository, shell: false, timeout: 60_000 });
   return result.stdout.trim();
 }
