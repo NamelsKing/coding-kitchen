@@ -28,7 +28,9 @@ export function terminalImage(text: string, columns = 112, minimumRows = 42): Bu
           else if (code >= 30 && code <= 37) fg = palette[code - 30]!;
           else if (code === 39) fg = palette[7]!;
           else if (code === 49) bg = palette[0]!;
-          else if (code === 90) fg = '#718092';
+          else if (code >= 90 && code <= 97) fg = code === 90 ? '#718092' : palette[code - 90]!;
+          else if (code >= 40 && code <= 47) bg = palette[code - 40]!;
+          else if (code >= 100 && code <= 107) bg = code === 100 ? '#718092' : palette[code - 100]!;
           else if (code === 38 || code === 48) {
             let color: string | undefined;
             if (codes[i + 1] === 2) { color = `rgb(${codes.slice(i + 2, i + 5).join(',')})`; i += 4; }
