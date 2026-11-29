@@ -52,6 +52,9 @@
   setup cannot commit a prompt or retain a permanently occupied cook slot.
   Repeated checkpoints reuse a verified per-attempt file instead of retaining
   another archive. An explicitly selected cook stays reserved while offline.
+  Live text is a bounded best-effort preview; the complete confirmed response is
+  transferred separately. Incoming checkpoint candidates are not reused until
+  their final receipt and file provenance have been verified.
 
 See [harness setup and truthful allowance support](harnesses.md). Container
 account allowance stays **unknown**; host-account quotas are not reused.

@@ -1,16 +1,18 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { lstat, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, opendir, realpath, rm, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { z } from 'zod';
 import { ProjectIdSchema } from './project-policy.js';
-import { KitchenStore, privateDirectory } from './store.js';
+import { KitchenStore, privateDirectory, readPrivateJson } from './store.js';
 import { committedSnapshot, writeVerifiedChanges } from './workspace.js';
 import { readArtifact } from './artifacts.js';
 import { randomUUID } from 'node:crypto';
 
 const execute = promisify(execFile);
 const transactions = new WeakMap<KitchenStore, Promise<void>>();
+const mirrorStates = new WeakMap<KitchenStore, { cleanup?: Promise<void>; active: Set<string> }>();
+const MirrorOwner = z.object({ version: z.literal(1), projectId: ProjectIdSchema }).strict();
 const NULL = process.platform === 'win32' ? 'NUL' : '/dev/null';
 const REF = /^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,199}$/;
 export function sourceBranch(value: string): string {
@@ -105,31 +107,88 @@ export class ProjectSources {
     ProjectIdSchema.parse(id);const projects=await this.list();if(!projects.some(p=>p.id===id))throw new Error('Project is not registered');
     await this.save(projects.filter(p=>p.id!==id));
   }); }
+  private mirrorState() {
+    let state = mirrorStates.get(this.store);
+    if (!state) { state = { active: new Set<string>() }; mirrorStates.set(this.store, state); }
+    return state;
+  }
+  private async cleanOrphanMirrors(): Promise<void> {
+    const state = this.mirrorState();
+    if (!state.cleanup) state.cleanup = this.removeOrphanMirrors(state.active).catch(error => { delete state.cleanup; throw error; });
+    await state.cleanup;
+  }
+  private async removeOrphanMirrors(active: Set<string>): Promise<void> {
+    const parent = join(this.store.root, 'sources'); await privateDirectory(parent);
+    const registered = new Set((await this.list()).map(project => project.id));
+    let count = 0;
+    for await (const entry of await opendir(parent)) {
+      if (++count > 4096) throw new Error('Source cache has too many entries; inspect it locally before refreshing');
+      const legacy = entry.name.endsWith('.git') ? entry.name.slice(0, -4) : '';
+      const match = /^(.*)-([a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})\.git$/.exec(entry.name);
+      const id = match?.[1] ?? legacy;
+      if (match ? !ProjectIdSchema.safeParse(id).success : !registered.has(id)) continue;
+      const path = join(parent, entry.name);
+      if (active.has(path) || !entry.isDirectory() || entry.isSymbolicLink()) continue;
+      const info = await lstat(path);
+      if (info.isSymbolicLink() || process.platform !== 'win32' && (info.mode & 0o077) || await realpath(path) !== path) continue;
+      if (match) {
+        try { if (MirrorOwner.parse(await readPrivateJson(join(path, 'kitchen-source.json'))).projectId !== id) continue; }
+        catch { continue; }
+      } else {
+        // Legacy mirrors have no marker. Only the registered, private bare
+        // repository layout with Kitchen's sole ref is eligible for migration.
+        try {
+          if (await this.run(path, ['rev-parse', '--is-bare-repository'], false) !== 'true') continue;
+          const refs = await this.run(path, ['for-each-ref', '--format=%(refname)'], false);
+          if (refs && refs !== 'refs/kitchen/source') continue;
+        } catch { continue; }
+      }
+      await rm(path, { recursive: true, force: true });
+    }
+  }
   private async mirror(id: string): Promise<string> {
     const parent = join(this.store.root, 'sources'); await privateDirectory(parent);
-    const path = join(parent, `${ProjectIdSchema.parse(id)}.git`);
-    try { await mkdir(path, { mode: 0o700 }); await this.run(path, ['init', '--bare', '--quiet', '--initial-branch=kitchen'], false); }
-    catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e; }
-    const st = await lstat(path); if (!st.isDirectory() || st.isSymbolicLink() || await realpath(path) !== path) throw new Error('Invalid private source mirror');
-    return path;
+    const path = join(parent, `${ProjectIdSchema.parse(id)}-${randomUUID()}.git`);
+    await mkdir(path, { mode: 0o700 });
+    try {
+      await writeFile(join(path, 'kitchen-source.json'), JSON.stringify({ version: 1, projectId: id }), { flag: 'wx', mode: 0o600 });
+      await this.run(path, ['init', '--bare', '--quiet', '--initial-branch=kitchen'], false);
+      const st = await lstat(path);
+      if (!st.isDirectory() || st.isSymbolicLink() || await realpath(path) !== path) throw new Error('Invalid private source mirror');
+      return path;
+    } catch (error) { await rm(path, { recursive: true, force: true }); throw error; }
   }
-  async sync(id: string): Promise<{ project: ApprovedProject; repository: string; base: string }> {
+  /** A remote source owns a disposable shallow repository. Release after all
+   * snapshot/worktree consumers finish; another refresh never removes it. */
+  async sync(id: string): Promise<{ project: ApprovedProject; repository: string; base: string; release(): Promise<void> }> {
     return this.transaction(()=>this.refreshPinned(id));
   }
-  private async refreshPinned(id:string):Promise<{project:ApprovedProject;repository:string;base:string}> {
+  private async refreshPinned(id:string):Promise<{project:ApprovedProject;repository:string;base:string;release():Promise<void>}> {
     const project = await this.get(id); let repository = project.directory;
-    if (project.remote) {
-      repository = await this.mirror(project.id);
-      await this.run(repository, ['fetch', '--quiet', '--no-tags', '--no-recurse-submodules', '--no-auto-maintenance', '--depth=1', project.remote, `+refs/heads/${project.branch}:refs/kitchen/source`], true);
+    await this.cleanOrphanMirrors();
+    let disposable: string | undefined;
+    try {
+      if (project.remote) {
+        repository = disposable = await this.mirror(project.id);
+        this.mirrorState().active.add(disposable);
+        await this.run(repository, ['fetch', '--quiet', '--no-tags', '--no-recurse-submodules', '--no-auto-maintenance', '--depth=1', project.remote, `+refs/heads/${project.branch}:refs/kitchen/source`], true);
+      }
+      const base = await this.run(repository, ['rev-parse', '--verify', project.remote ? 'refs/kitchen/source^{commit}' : `refs/heads/${project.branch}^{commit}`], false);
+      if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base)) throw new Error('Source refresh did not resolve a committed base');
+      // Validate the complete bounded source before retaining its successful tip.
+      await committedSnapshot(repository, base, randomUUID());
+      const next = Project.parse({ ...project, lastCommit: base, lastSyncedAt: new Date().toISOString() });
+      await this.save((await this.list()).map(p => p.id === id ? next : p));
+      let released: Promise<void> | undefined;
+      return { project: next, repository, base, release: () => released ??= disposable ? rm(disposable, { recursive: true, force: true }).then(() => { this.mirrorState().active.delete(disposable!); }) : Promise.resolve() };
+    } catch (error) {
+      if (disposable) { await rm(disposable, { recursive: true, force: true }); this.mirrorState().active.delete(disposable); }
+      throw error;
     }
-    const base = await this.run(repository, ['rev-parse', '--verify', project.remote ? 'refs/kitchen/source^{commit}' : `refs/heads/${project.branch}^{commit}`], false);
-    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base)) throw new Error('Source refresh did not resolve a committed base');
-    const next = Project.parse({ ...project, lastCommit: base, lastSyncedAt: new Date().toISOString() });
-    await this.save((await this.list()).map(p => p.id === id ? next : p));
-    return { project: next, repository, base };
   }
   async snapshot(id: string, taskId: string): Promise<{ bytes: Buffer; base: string; paths: string[] }> {
-    const { repository, base } = await this.sync(id);
-    return committedSnapshot(repository, base, taskId);
+    const source = await this.sync(id);
+    try { return await committedSnapshot(source.repository, source.base, taskId); }
+    finally { await source.release(); }
   }
 }

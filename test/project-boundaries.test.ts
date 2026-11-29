@@ -47,5 +47,8 @@ test('apply rejects ignored collision before creating a backup or modifying any 
     await assert.rejects(applyArtifact(repo, artifact, backups), /untracked or ignored/);
     assert.equal(await readFile(join(repo, 'secret.txt'), 'utf8'), 'local secret');
     assert.equal(await readFile(join(repo, 'tracked'), 'utf8'), 'original'); assert.deepEqual(await readdir(backups), []);
+    const deletion = await readArtifact(await packChanges({ taskId: id, baseCommit: source.base, comment: '', patch: Buffer.alloc(0), files: [], deleted: ['secret.txt'] }), { taskId: id, baseCommit: source.base });
+    await assert.rejects(applyArtifact(repo, deletion, backups), /absent from the base/);
+    assert.equal(await readFile(join(repo, 'secret.txt'), 'utf8'), 'local secret'); assert.deepEqual(await readdir(backups), []);
   } finally { await rm(root, { recursive: true, force: true }); }
 });

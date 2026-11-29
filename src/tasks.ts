@@ -15,7 +15,7 @@ export const TaskSchema = z.object({
   createdAt: z.string().datetime(), updatedAt: z.string().datetime(),
   prompt: z.string().max(131_072).optional(), text: z.string().max(2 * 1024 * 1024), note: z.string().max(32_768),
   repository: z.string().optional(), baseCommit: Base.optional(),
-  sourcePath: z.string().optional(), checkpointPath: z.string().optional(), resultPath: z.string().optional(), stagedPath: z.string().optional(),
+  sourcePath: z.string().optional(), checkpointPath: z.string().optional(), checkpointCandidatePath: z.string().optional(), resultPath: z.string().optional(), stagedPath: z.string().optional(),
   responsePath: z.string().optional(), fileWorkspacePath: z.string().optional(), resultInfo: z.string().max(65_536).optional(),
   peerOffline: z.boolean().optional(), awaitingReassignment: z.boolean().optional(), checkpointRequested: z.boolean().optional(),
   delivery: z.object({ kind: z.enum(['result', 'checkpoint']), digest: Key, completed: z.boolean(), artifact: z.boolean(), note: z.string().max(32_768), acknowledged: z.boolean(), discarded: z.boolean().optional() }).strict().optional(),

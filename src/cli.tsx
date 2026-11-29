@@ -82,7 +82,7 @@ async function main(): Promise<void> {
         const project = await sources.add(id, resolve(path), { ...(flags.branch ? { branch: flags.branch } : {}), ...(flags.remote ? { remoteName: flags.remote } : {}), ...(flags.local ? { local: true } : {}) });
         console.log(`Pinned ${project.id}. ${project.autoRefresh ? 'New tasks fetch its approved branch automatically.' : 'New tasks use its committed local branch.'} Incoming requester grants remain separate.`); return;
       }
-      if (target === 'sync') { const result = await sources.sync(id); console.log(`${id}: ${result.base}. Host working tree unchanged.`); return; }
+      if (target === 'sync') { const result = await sources.sync(id); try { console.log(`${id}: ${result.base}. Host working tree unchanged.`); } finally { await result.release(); } return; }
       if (target === 'remove') { await sources.remove(id); console.log(`Removed project ${id}. Existing task bases and staged results remain unchanged.`); return; }
       throw new Error('Use project add|clone|list|sync|remove');
     }

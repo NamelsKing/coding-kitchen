@@ -53,8 +53,36 @@ export type SandboxLauncher = (command: AcpCommand, workspace: string, timeoutMs
 const MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
 
 export function terminalText(text: string): string {
-  // Remote output must never become terminal control sequences or hyperlinks.
-  return text.replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/g, '').replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, '');
+  // Scan each code unit once, including malformed/unterminated OSC payloads.
+  // A regex that retries every ESC ] can rescan the same suffix quadratically.
+  const parts: string[] = [];
+  let start = 0, index = 0;
+  while (index < text.length) {
+    const code = text.charCodeAt(index);
+    const escape = code === 0x1b;
+    const osc = code === 0x9d || escape && text[index + 1] === ']';
+    const csi = code === 0x9b || escape && text[index + 1] === '[';
+    const control = code <= 8 || code >= 11 && code <= 31 || code >= 0x7f && code <= 0x9f || code >= 0x202a && code <= 0x202e || code >= 0x2066 && code <= 0x2069;
+    if (!osc && !csi && !control) { index++; continue; }
+    if (start < index) parts.push(text.slice(start, index));
+    index += escape && (osc || csi) ? 2 : 1;
+    if (osc) {
+      // Discard the entire payload, including hyperlinks. An incomplete OSC
+      // owns the remaining suffix; never expose its payload as terminal text.
+      while (index < text.length) {
+        const next = text.charCodeAt(index++);
+        if (next === 7 || next === 0x9c) break;
+        if (next === 0x1b && text[index] === '\\') { index++; break; }
+      }
+    } else if (csi) {
+      while (index < text.length && text.charCodeAt(index) >= 0x30 && text.charCodeAt(index) <= 0x3f) index++;
+      while (index < text.length && text.charCodeAt(index) >= 0x20 && text.charCodeAt(index) <= 0x2f) index++;
+      if (text.charCodeAt(index) >= 0x40 && text.charCodeAt(index) <= 0x7e) index++;
+    }
+    start = index;
+  }
+  if (start < text.length) parts.push(text.slice(start));
+  return parts.join('');
 }
 
 export class AcpHarness implements Harness {

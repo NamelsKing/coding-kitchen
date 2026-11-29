@@ -206,12 +206,14 @@ test('a retried checkpoint uses one archive and commits the new attempt before a
     await cook.accept(task.id); await until(() => s.calls() === 1);
     outgoing.dropped.add('task.checkpoint');
     const firstAttempt = task.attempt;
-    await chief.handoff(task.id); await until(() => !!task.checkpointPath);
-    const oldPath = task.checkpointPath!;
+    await chief.handoff(task.id); await until(() => !!task.checkpointCandidatePath);
+    assert.equal(task.checkpointPath, undefined);
+    const oldPath = task.checkpointCandidatePath!;
     const sentCheckpoints = (): number => s.nets[0]!.messages.filter(frame => (frame as { kind?: string }).kind === 'checkpoint').length;
     await cook.checkHealth(); await until(() => sentCheckpoints() >= 2);
     await chief.checkHealth();
-    assert.equal(task.checkpointPath, oldPath);
+    assert.equal(task.checkpointCandidatePath, oldPath);
+    assert.equal(task.checkpointPath, undefined);
     assert.equal((await readdir(dirname(oldPath))).filter(name => name.includes('checkpoint')).length, 1);
     const chiefNetwork = s.nets[0]!, originalSend = chiefNetwork.send.bind(chiefNetwork);
     let receiptRecorded = false;

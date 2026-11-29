@@ -87,7 +87,10 @@ commands or destinations, and holds no real provider credential.
 
 `ProjectSources(store)` manages locally approved source registrations through
 `add(id, directory, options)`, `list()`, `get(id)`, `sync(id)`, `snapshot(id, taskId)`
-and `remove(id)`. `clone(id, remote, newDirectory, { branch })` clones an approved
+and `remove(id)`. `sync(id)` returns a source lease with `project`, `repository`,
+`base` and `release()`. Keep the lease while reading its exact source and call
+`release()` in `finally`; `snapshot()` and the task engine do this automatically.
+`clone(id, remote, newDirectory, { branch })` clones an approved
 remote into a chief-selected new folder before registering it. Options are `branch`, `remoteName` (default `origin`) and `local`
 (no network). Registered outgoing Code tasks automatically use this source. The
 host-only fetch controller accepts no peer-selected paths, remote URLs or Git

@@ -1,4 +1,5 @@
-import { lstat, mkdir, open, readFile, rename, rm } from 'node:fs/promises';
+import { chmod, link, lstat, mkdir, open, readFile, rename, rm } from 'node:fs/promises';
+import type { DatabaseSync } from 'node:sqlite';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -33,10 +34,12 @@ export async function readPrivateJson(path: string): Promise<unknown> {
 }
 export async function atomicJson(path: string, data: unknown): Promise<void> {
   const temp = `${path}.${randomUUID()}.tmp`;
-  const file = await open(temp, 'wx', 0o600);
-  try { await file.writeFile(`${JSON.stringify(data, null, 2)}\n`); await file.sync(); }
-  finally { await file.close(); }
-  try { await rename(temp, path); } finally { await rm(temp, { force: true }); }
+  try {
+    const file = await open(temp, 'wx', 0o600);
+    try { await file.writeFile(`${JSON.stringify(data, null, 2)}\n`); await file.sync(); }
+    finally { await file.close(); }
+    await rename(temp, path);
+  } finally { await rm(temp, { force: true }); }
 }
 
 /** One process owns a state directory. Runtime data never belongs in the shared source tree. */
@@ -45,34 +48,57 @@ export class KitchenStore {
   readonly logs: AuditLog;
   identity!: Identity;
   private lockToken: string | null = null;
+  private ownership?: DatabaseSync;
   private writes = Promise.resolve();
   constructor(root: string, options: LogOptions = {}) { this.root = resolve(root); this.logs = new AuditLog(join(this.root, 'logs'), options); }
   async open(lock = true): Promise<void> {
     await privateDirectory(this.root);
-    this.identity = await loadIdentity(this.root);
-    if (!lock) return;
-    const path = join(this.root, 'process.lock');
-    const token = randomUUID();
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const file = await open(path, 'wx', 0o600);
-        try { await file.writeFile(JSON.stringify({ pid: process.pid, token })); } finally { await file.close(); }
-        this.lockToken = token;
-        try { await this.logs.open(); this.logs.record('store.open'); }
-        catch (failure) { await rm(path); this.lockToken = null; throw failure; }
-        return;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-        const saved = z.object({ pid: z.number().int().positive(), token: z.string().uuid() }).parse(await readPrivateJson(path));
-        try { process.kill(saved.pid, 0); }
-        catch (check) {
-          if ((check as NodeJS.ErrnoException).code !== 'ESRCH') throw new Error('Cannot verify state-directory owner');
-          await rm(path); continue;
-        }
-        throw new Error('This state directory is already open in another kitchen process');
-      }
+    if (!lock) { this.identity = await loadIdentity(this.root); return; }
+    if (this.ownership) throw new Error('This state directory is already open in another kitchen process');
+    // A persistent SQLite inode supplies an OS-held exclusive lock across process crashes.
+    // Never replace or unlink the database, including on clean shutdown.
+    const dbPath = join(this.root, 'ownership.sqlite');
+    const info = await lstat(dbPath).catch(error => { if (error.code !== 'ENOENT') throw error; return undefined; });
+    if (info && (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1)) throw new Error('Invalid state-directory ownership file');
+    const { DatabaseSync } = await import('node:sqlite');
+    const database = new DatabaseSync(dbPath);
+    try {
+      database.exec('BEGIN EXCLUSIVE');
+    } catch (error) {
+      database.close();
+      if ((error as { errcode?: number }).errcode === 5) throw new Error('This state directory is already open in another kitchen process');
+      throw error;
     }
-    throw new Error('Could not acquire state-directory lock');
+    const path = join(this.root, 'process.lock'), token = randomUUID();
+    const temporary = join(this.root, `owner-${token}.tmp`);
+    try {
+      await chmod(dbPath, 0o600);
+      // Older releases own process.lock directly. Refuse service while their owner is alive.
+      const owner = await readPrivateJson(path).catch(error => { if (error.code !== 'ENOENT') throw error; return undefined; });
+      if (owner !== undefined) {
+        const saved = z.object({ pid: z.number().int().positive(), token: z.string().uuid() }).parse(owner);
+        let alive = true;
+        try { process.kill(saved.pid, 0); } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw new Error('Cannot verify state-directory owner');
+          alive = false;
+        }
+        if (alive) throw new Error('This state directory is already open in another kitchen process');
+        await rm(path);
+      }
+      const file = await open(temporary, 'wx', 0o600);
+      try {
+        try { await file.writeFile(JSON.stringify({ pid: process.pid, token })); await file.sync(); }
+        finally { await file.close(); }
+        await link(temporary, path); this.lockToken = token;
+      } finally { await rm(temporary, { force: true }); }
+      this.identity = await loadIdentity(this.root);
+      await this.logs.open(); this.logs.record('store.open');
+      this.ownership = database;
+    } catch (error) {
+      try { if (this.lockToken === token) await rm(path); }
+      finally { this.lockToken = null; database.close(); }
+      throw error;
+    }
   }
   async settings(): Promise<Settings | null> {
     try { return SettingsSchema.parse(await readPrivateJson(join(this.root, 'kitchen.json'))); }
@@ -93,10 +119,13 @@ export class KitchenStore {
   async close(): Promise<void> {
     await this.writes;
     if (!this.lockToken) return;
-    this.logs.record('store.close'); await this.logs.close();
-    const path = join(this.root, 'process.lock');
-    const saved = await readPrivateJson(path) as { token?: string };
-    if (saved.token === this.lockToken) await rm(path);
-    this.lockToken = null;
+    try {
+      this.logs.record('store.close'); await this.logs.close();
+      const path = join(this.root, 'process.lock');
+      const saved = await readPrivateJson(path) as { token?: string };
+      if (saved.token === this.lockToken) await rm(path);
+    } finally {
+      this.lockToken = null; this.ownership?.close(); delete this.ownership;
+    }
   }
 }

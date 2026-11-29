@@ -49,7 +49,8 @@ export function commandHandler(session: KitchenSession, gate: PermissionGate, qu
     }
     if (command === '/sync') {
       const result = await new ProjectSources(session.store).sync(args[0] ?? projectId ?? '');
-      return { notice: `${result.project.id}: ${result.base}. Existing tasks keep their original base.` };
+      try { return { notice: `${result.project.id}: ${result.base}. Existing tasks keep their original base.` }; }
+      finally { await result.release(); }
     }
     if (command === '/projects') return { notice: engine.projectPolicy.rules.length ? engine.projectPolicy.rules.map(rule => `${rule.requester.slice(0, 8)}: code [${rule.projects.join(', ') || 'none'}], questions ${rule.questions ? 'on' : 'off'}, files ${rule.files ? 'on' : 'off'}`).join(' · ') : 'No incoming grants. /project allow KEY ID · /questions KEY on · /file-tasks KEY on. Membership alone never grants work.' };
     if (command === '/project') {

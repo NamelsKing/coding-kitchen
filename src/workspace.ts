@@ -156,6 +156,7 @@ export async function writeVerifiedChanges(root: string, artifact: VerifiedArtif
 export async function applyArtifact(repository: string, artifact: VerifiedArtifact, backupRoot: string): Promise<string> {
   await cleanBase(repository, artifact.manifest.baseCommit);
   const tracked = new Set((await cleanTaskGit(repository, ['ls-tree', '-rz', '--name-only', '--full-tree', artifact.manifest.baseCommit])).toString('utf8').split('\0').filter(Boolean));
+  for (const name of artifact.manifest.deleted) if (!tracked.has(name)) throw new Error(`Apply cannot delete a path absent from the base: ${name}`);
   for (const item of artifact.manifest.files) {
     await assertSafeParents(repository, item.path);
     if (tracked.has(item.path)) continue;
