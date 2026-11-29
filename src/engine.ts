@@ -314,8 +314,8 @@ export class TaskEngine extends EventEmitter {
       if (task?.requester === this.key && task.receipts?.some(receipt => receipt.worker === from && receipt.attempt === message.attempt && receipt.digest === message.digest)) {
         await this.network.send(from, { type: 'task.delivery.ack', taskId: task.id, attempt: message.attempt, digest: message.digest }); return true;
       }
-      if (task?.requester === this.key && (task.attempt !== message.attempt || task.state === 'cancelled')) {
-        await this.network.send(from, { type: 'task.delivery.reject', taskId: message.taskId, attempt: message.attempt, digest: message.digest, reason: task.state === 'cancelled' ? 'cancelled' : 'superseded' }); return true;
+      if (task?.requester === this.key && (task.attempt !== message.attempt || task.state === 'cancelled' || task.closed)) {
+        await this.network.send(from, { type: 'task.delivery.reject', taskId: message.taskId, attempt: message.attempt, digest: message.digest, reason: task.state === 'cancelled' || task.closed ? 'cancelled' : 'superseded' }); return true;
       }
       const current = this.validTask(message.taskId, message.attempt, from, true);
       if (current.requester !== this.key || current.worker !== from || !['cooking', 'interrupted'].includes(current.state)) throw new Error('Unexpected result delivery');
@@ -532,7 +532,7 @@ export class TaskEngine extends EventEmitter {
   }
   private validTask(id: string, attempt: string, from: string, recovering = false): Task {
     const task = this.tasks.get(id);
-    if (!task || task.attempt !== attempt || ![task.requester, task.worker].includes(from) || ['cancelled', 'done', 'failed', 'declined', ...(recovering ? [] : ['interrupted'])].includes(task.state)) throw new Error('Stale or unrelated task message');
+    if (!task || task.closed || task.attempt !== attempt || ![task.requester, task.worker].includes(from) || ['cancelled', 'done', 'failed', 'declined', ...(recovering ? [] : ['interrupted'])].includes(task.state)) throw new Error('Stale or unrelated task message');
     return task;
   }
   private async receive(from: PeerKey, raw: unknown): Promise<void> {
@@ -562,7 +562,7 @@ export class TaskEngine extends EventEmitter {
         await this.pickNext(); return;
       }
       if (previous && (previous.requester !== from || previous.state === 'cooking' || previous.attempt === message.attempt)) throw new Error('Repeated or conflicting offer');
-      if (previous?.closed || previous?.stage && (message.stage === undefined || message.stage < previous.stage || message.stage === previous.stage && previous.state === 'done')) throw new Error('Stale recipe stage');
+      if (previous?.closed || previous?.stage && (message.stage === undefined || message.stage < previous.stage)) throw new Error('Stale recipe stage');
       if (previous && message.stage && previous.stage && message.stage > previous.stage) await this.archiveStage(previous);
       if (message.kind === 'code' && !message.baseCommit) throw new Error('Code recipe has no committed base');
       const now = new Date().toISOString();

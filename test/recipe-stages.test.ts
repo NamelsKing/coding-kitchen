@@ -240,3 +240,37 @@ test('a returning cook may accept a later stage after another cook handled the m
     assert.equal(s.calls(), 3); assert.equal(task.worker, a.key); assert.equal((await a.stageRecord(task.id, 1)).text, 'answer');
   } finally { await s.close(); }
 });
+
+test('the same cook accepts a fresh same-stage attempt after finishing offline', async () => {
+  let finish!: () => void, runs = 0;
+  const s = await setup(async () => { runs++; if (runs === 1) await new Promise<void>(resolve => { finish = resolve; }); return { completed: true, text: `answer ${runs}`, stopReason: 'end_turn' }; }, false, () => ({ recipeStages: true }));
+  try {
+    const [chief, cook] = s.engines as [TaskEngine, TaskEngine, TaskEngine];
+    const task = await chief.submit('work', { worker: cook.key }); await until(() => cook.tasks.has(task.id)); await cook.accept(task.id); await until(() => !!finish);
+    const old = task.attempt;
+    s.nets[0]!.links.delete(cook.key); s.nets[1]!.links.delete(chief.key);
+    for (let i = 0; i < 4; i++) await chief.checkHealth(); assert.equal(task.state, 'interrupted');
+    finish(); await until(() => cook.tasks.get(task.id)!.state === 'done');
+    s.nets[0]!.links.set(cook.key, s.nets[1]!); s.nets[1]!.links.set(chief.key, s.nets[0]!);
+    await chief.offer(task.id, cook.key); assert.notEqual(task.attempt, old);
+    await until(() => cook.tasks.get(task.id)?.attempt === task.attempt); await cook.accept(task.id); await until(() => task.state === 'done');
+    assert.equal(task.stage, 1); assert.equal(task.text, 'answer 2'); assert.equal(runs, 2);
+  } finally { await s.close(); }
+});
+
+test('closing an interrupted code recipe prevents a late result from changing its worktree', async () => {
+  let finish!: () => void;
+  const s = await setup(async task => { await new Promise<void>(resolve => { finish = resolve; }); await writeFile(join(task.cwd, 'value.txt'), 'late result'); return { completed: true, text: 'late answer', stopReason: 'end_turn' }; }, false, () => ({ recipeStages: true }));
+  try {
+    const [chief, cook] = s.engines as [TaskEngine, TaskEngine, TaskEngine];
+    const task = await chief.submit('change', { worker: cook.key, repository: await repository(s.root), projectId: 'fixture' });
+    await until(() => cook.tasks.has(task.id)); await cook.accept(task.id); await until(() => !!finish);
+    s.nets[0]!.links.delete(cook.key); s.nets[1]!.links.delete(chief.key);
+    for (let i = 0; i < 4; i++) await chief.checkHealth(); await chief.closeRecipe(task.id);
+    finish(); await until(() => cook.tasks.get(task.id)!.delivery !== undefined);
+    s.nets[0]!.links.set(cook.key, s.nets[1]!); s.nets[1]!.links.set(chief.key, s.nets[0]!);
+    await cook.checkHealth(); await until(() => cook.tasks.get(task.id)!.delivery!.discarded);
+    assert.equal(task.closed, true); assert.equal(task.application, undefined); assert.equal(task.text, '');
+    assert.equal(await readFile(join(task.recipeWorktree!.directory, 'value.txt'), 'utf8'), 'zero');
+  } finally { await s.close(); }
+});
