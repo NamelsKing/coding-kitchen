@@ -27,7 +27,7 @@ setup, native sign-in and verification. A custom `sbx` path can be entered under
 **Choose runtime executable**. The sign-in flow returns to the app afterwards.
 
 Use **Projects** to add/clone a local source or allow an incoming project ID.
-**New recipe** guides you through task type, project, recipient and prompt.
+**New recipe** is a single prompt field. The cook’s agent selects approved local context; explicit project/type/recipient choices remain under **Menu → Recipe options**.
 **Invite & kitchen → Lock kitchen** ends creator-only setup; later membership
 changes use the in-app majority-vote list. **Leave kitchen** returns to Create/Join
 without deleting local source, sign-in or history.
@@ -54,6 +54,17 @@ owner-loss cleanup, a synthetic code edit/export and cancellation during a real
 subscription response. It uses a small amount of CLI allowance. Only a complete
 pass enables Codex; changed runtime code, images or credential bindings block it
 again. These are separate from the cook's per-requester project grants.
+
+## Cook-owned automatic context
+
+Use **Projects → project → Enable cooking from this project** to explicitly share
+committed source for authorized requests. This is separate from accepting a
+requester’s snapshot. Source consent is bound to the exact registration; replacing
+or removing it requires fresh consent. An optional project description helps the
+isolated selector choose among eligible IDs. Host paths, credentials and unrelated
+projects are not part of its catalog. The selected project and immutable source
+are returned privately, and the chief builds a private recipe tree from verified
+files without needing to select or register a project first.
 
 ## Register a project once
 

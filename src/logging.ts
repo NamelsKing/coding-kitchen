@@ -23,7 +23,7 @@ export type AuditEvent = z.infer<typeof EventName>;
 // No free-form strings: even a valid remote task can contain secrets in its title or errors.
 const Metadata = z.object({
   taskId: z.string().uuid().optional(), attempt: z.string().uuid().optional(), peer: z.string().regex(/^[a-f0-9]{64}$/).optional(),
-  kind: z.enum(['question', 'code', 'files', 'source', 'checkpoint', 'result', 'response']).optional(),
+  kind: z.enum(['question', 'code', 'files', 'auto', 'source', 'checkpoint', 'result', 'response']).optional(),
   state: z.enum(['queued', 'offered', 'cooking', 'done', 'declined', 'cancelled', 'interrupted', 'failed']).optional(),
   delivery: z.enum(['pending', 'acknowledged', 'discarded']).optional(), offline: z.boolean().optional(),
   direction: z.enum(['in', 'out']).optional(), outcome: z.enum(['success', 'failure', 'interrupted', 'allowed', 'denied', 'cancelled']).optional(),

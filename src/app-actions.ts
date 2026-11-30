@@ -2,8 +2,8 @@ import { createInterface } from 'node:readline/promises';
 import { resolve } from 'node:path';
 import type { KitchenSession } from './session.js';
 import type { CommandResult } from './commands.js';
-import { ProjectSources } from './project-sources.js';
-import { projectAllowed, setKitchenScope, setRequesterPermission } from './project-policy.js';
+import { ProjectSources, projectSourceKey } from './project-sources.js';
+import { projectAllowed, setKitchenScope, setRequesterPermission, setLocalSource } from './project-policy.js';
 import { encodeInvite } from './membership.js';
 import { copyText } from './clipboard.js';
 import { CredentialRuntime, credentialRuntimeAttested } from './credential-runtime.js';
@@ -22,13 +22,14 @@ const peerLabel = (name: string, key: string): string => `${name} · ${key.slice
 export class AppActions {
   constructor(readonly session: KitchenSession, private options: ActionOptions) {}
   private async command(line: string): Promise<null> { this.options.result(await this.options.command(line)); return null; }
-  private async scope(kind: 'code' | 'question' | 'files', enabled: boolean, id?: string): Promise<null> {
-    await this.session.store.operation(() => this.session.updateProjectPolicy(current => setKitchenScope(current, kind, enabled, id)));
+  private async scope(kind: 'code' | 'question' | 'files', enabled: boolean, id?: string, sourceDisclosureReviewed = false): Promise<null> {
+    await this.session.store.operation(() => this.session.updateProjectPolicy(current => { if (kind === 'code' && enabled && current.localSources?.some(source => source.projectId === id) && !sourceDisclosureReviewed) throw new Error('Local-source sharing is configured. Reopen this permission and review its disclosure before granting access.'); return setKitchenScope(current, kind, enabled, id); }));
     this.options.result({ notice: enabled ? 'Enabled for admitted kitchen members. Manual acceptance stays on unless you choose Automatic.' : 'Cook permission disabled.' }); return null;
   }
   home(): Flow {
     return menu('KITCHEN MENU', [
       { label: 'New recipe', hint: 'Send work; no local backend required', run: () => this.recipe() },
+      { label: 'Recipe options', hint: 'Choose project, task type or cook explicitly', run: () => this.recipeOptions() },
       { label: 'Projects', hint: 'Add a folder, clone, choose source or allow incoming work', run: () => this.projects() },
       { label: 'Cooks & membership', hint: 'Admit, remove and vote by name; keys sync automatically', run: () => this.members() },
       { label: 'Invite & kitchen', hint: 'Copy invite, lock or leave this kitchen', run: () => this.kitchen() },
@@ -63,8 +64,8 @@ export class AppActions {
     const projects = [...new Set([...(policy.kitchen?.projects ?? []), ...policy.rules.flatMap(r => r.projects), ...(policy.denied?.flatMap(r => r.projects) ?? [])])];
     const scopes = [{ kind: 'question' as const, label: 'Text questions' }, { kind: 'files' as const, label: 'Standalone files' }, ...projects.map(id => ({ kind: 'code' as const, label: `Project ${id}`, id }))];
     return menu(`INCOMING ACCESS · ${peerLabel(name, key)}`, scopes.map(scope => {
-      const id = 'id' in scope ? scope.id : undefined, allowed = projectAllowed(policy, key, scope.kind, id);
-      return { label: `${allowed ? 'Disable' : 'Enable'} ${scope.label}`, run: () => confirm('MEMBER PERMISSION', `Change incoming access from ${peerLabel(name, key)}? Explicit denials override kitchen-wide access.`, async () => { await this.session.store.operation(() => this.session.updateProjectPolicy(current => setRequesterPermission(current, key, scope.kind, !allowed, id))); return this.memberAccess(key, name); }) };
+      const id = 'id' in scope ? scope.id : undefined, shared = !!policy.localSources?.some(source => source.projectId === id), allowed = projectAllowed(policy, key, scope.kind, id);
+      return { label: `${allowed ? 'Disable' : 'Enable'} ${scope.label}`, run: () => confirm('MEMBER PERMISSION', `Change project access for ${peerLabel(name, key)}? ${shared && !allowed ? 'This also permits receiving the consented committed local source.' : 'Explicit denials override kitchen-wide access.'}`, async () => { await this.session.store.operation(() => this.session.updateProjectPolicy(current => { if (!allowed && scope.kind === 'code' && !shared && current.localSources?.some(source => source.projectId === id)) throw new Error('Local-source sharing changed. Reopen member permissions before granting access.'); return setRequesterPermission(current, key, scope.kind, !allowed, id); })); return this.memberAccess(key, name); }) };
     }));
   }
   async projects(): Promise<Flow> {
@@ -72,7 +73,10 @@ export class AppActions {
     return menu('PROJECTS', [
       { label: 'Add existing project folder', run: () => this.addProject(false) },
       { label: 'Clone a project into a new folder', run: () => this.addProject(true) },
-      { label: 'Allow incoming project by ID', hint: 'Cook from the chief’s snapshot; no local checkout required', run: () => form('ALLOW INCOMING PROJECT', [{ label: 'Project ID agreed with your kitchen' }], async values => confirm('ALLOW INCOMING PROJECT', 'Allow admitted kitchen members to offer this project for isolated work? Manual acceptance stays separate.', () => this.scope('code', true, values[0]!.trim()))) },
+      { label: 'Allow project requests by ID', hint: 'No local checkout required for incoming snapshots', run: () => form('ALLOW PROJECT REQUESTS', [{ label: 'Project ID agreed with your kitchen' }], async values => {
+        const id = values[0]!.trim(), shared = !!this.session.engine.projectPolicy.localSources?.some(source => source.projectId === id);
+        return confirm('ALLOW PROJECT REQUESTS', shared ? 'Allow all admitted members to send snapshots AND receive this project’s consented committed local source?' : 'Allow all admitted members to offer their own snapshots for this project? Local-source sharing is off.', () => this.scope('code', true, id, shared));
+      }) },
       ...projects.map(project => ({ label: project.id, hint: `${project.directory} · ${project.branch}`, run: () => this.project(project.id) })),
       ...((this.session.engine.projectPolicy.kitchen?.projects ?? []).filter(id => !projects.some(p => p.id === id)).map(id => ({ label: `Incoming: ${id}`, hint: 'Source comes privately from the chief', run: () => confirm(`DISABLE ${id}`, 'Revoke incoming access for this project?', () => this.scope('code', false, id)) }))),
       { label: 'Text questions & standalone files', run: () => this.taskScopes() },
@@ -96,12 +100,16 @@ export class AppActions {
   }
   async project(id: string): Promise<Flow> {
     const project = await new ProjectSources(this.session.store).get(id), policy = this.session.engine.projectPolicy;
-    const enabled = projectAllowed(policy, this.session.store.identity.key, 'code', id) || policy.rules.some(r => r.projects.includes(id));
+    const enabled = policy.localSources?.some(source => source.projectId === id && source.registration === projectSourceKey(project)) ?? false;
+    const shared = !!policy.localSources?.some(source => source.projectId === id);
+    const incoming = !!policy.kitchen?.projects.includes(id) || policy.rules.some(r => r.projects.includes(id));
     return menu(`PROJECT · ${id}`, [
       { label: 'Send a code recipe', run: () => this.chooseCook('code', id) },
-      { label: `${enabled ? 'Disable' : 'Enable'} cooking for this project`, hint: 'Applies to admitted kitchen members; manual acceptance remains separate', run: () => confirm(`${enabled ? 'DISABLE' : 'ENABLE'} COOKING · ${id}`, enabled ? 'Revoke incoming access, including older per-member grants? Affected running work will stop.' : 'Allow admitted members to offer this project’s source for isolated tasks? Your local folder and credentials are never exposed.', () => this.scope('code', !enabled, id)) },
+      { label: `${enabled ? 'Disable' : 'Enable'} cooking from this project`, hint: 'Agent routing can use its committed source for authorized kitchen requests', run: () => confirm(`${enabled ? 'DISABLE' : 'ENABLE'} LOCAL SOURCE · ${id}`, enabled ? 'Stop sharing this local source? Incoming snapshot permissions stay separate.' : `${incoming ? 'Allow currently authorized requesters' : 'Allow all admitted kitchen members'} to request this committed source privately? Uncommitted files and credentials stay local. Manual pickup remains separate.`, async () => { await this.session.store.operation(() => this.session.updateProjectPolicy(current => setLocalSource(!enabled && !incoming ? setKitchenScope(current, 'code', true, id) : current, id, !enabled, projectSourceKey(project)))); this.options.result({ notice: enabled ? 'Local project sharing disabled.' : 'Project available to the cook’s agent for automatic routing.' }); return this.project(id); }) },
+      { label: `${incoming ? 'Disable' : 'Enable'} project request permission`, hint: shared ? 'Controls incoming snapshots and consented local-source access' : 'Incoming snapshots · local-source sharing is off', run: () => confirm('PROJECT REQUEST PERMISSION', incoming ? 'Revoke project requests, including local-source access where configured?' : shared ? 'Allow all admitted members to send snapshots AND receive this project’s consented committed local source?' : 'Allow all admitted members to send their own snapshots? Local-source sharing is off.', () => this.scope('code', !incoming, id, shared)) },
+      { label: 'Project description for routing', hint: project.description || 'Optional · help the agent distinguish your projects', run: () => form('PROJECT DESCRIPTION', [{ label: 'What this project does', value: project.description ?? '' }], async values => { await new ProjectSources(this.session.store).describe(id, values[0]!.trim()); return this.project(id); }) },
       { label: 'Refresh pinned source', run: async () => { const result = await new ProjectSources(this.session.store).sync(id); try { this.options.result({ notice: `Source refreshed: ${result.base}. Local checkout unchanged.` }); } finally { await result.release(); } return null; } },
-      { label: 'Forget local project', hint: 'Keeps the original folder and recipe results', run: () => confirm(`FORGET ${id}`, 'Remove this source registration and its incoming grants?', async () => { await this.scope('code', false, id); await new ProjectSources(this.session.store).remove(id); return this.projects(); }) },
+      { label: 'Forget local project', hint: 'Keeps the original folder and recipe results', run: () => confirm(`FORGET ${id}`, 'Remove this source registration and its incoming grants?', async () => { await this.session.updateProjectPolicy(current => setKitchenScope(setLocalSource(current, id, false), 'code', false, id)); await new ProjectSources(this.session.store).remove(id); return this.projects(); }) },
     ], `${project.directory}\nBranch: ${project.branch} · ${project.autoRefresh ? 'refresh remote before new tasks' : 'committed local source'}`);
   }
   private taskScopes(): Flow {
@@ -112,6 +120,13 @@ export class AppActions {
     }));
   }
   async recipe(worker?: string): Promise<Flow> {
+    return form('NEW RECIPE', [{ label: 'Task · type or paste, then Enter to send' }], async values => {
+      const prompt = values[0]!; if (!prompt.trim()) throw new Error('Write a request first');
+      const task = await this.session.engine.submit(prompt, { kind: 'auto', ...(worker ? { worker } : {}) });
+      this.options.result({ selected: task.id, notice: 'Request sent. The cook’s agent chooses approved project context, if needed.' }); return null;
+    }, worker ? `To ${peerLabel(this.session.membership.state.members.find(m => m.key === worker)?.name ?? 'cook', worker)} · agent chooses project context` : 'Available cook and project context are automatic. For overrides: Menu → Recipe options.');
+  }
+  async recipeOptions(worker?: string): Promise<Flow> {
     return menu('NEW RECIPE', [
       { label: 'Question', hint: 'Agent response only', run: () => this.chooseCook('question', undefined, worker) },
       { label: 'Code changes', hint: 'Committed source → isolated work → recipe Git worktree', run: async () => { const projects = await new ProjectSources(this.session.store).list(); return menu('CHOOSE PROJECT', projects.length ? projects.map(p => ({ label: p.id, hint: p.directory, run: () => this.chooseCook('code', p.id, worker) })) : [{ label: 'Add your project first', run: () => this.addProject(false) }]); } },
@@ -168,8 +183,8 @@ export class AppActions {
       ...((task.state === 'done' && task.stage && !task.closed) ? [{ label: 'Follow up in this recipe', run: () => form('FOLLOW-UP', [{ label: 'Next instruction' }], async values => { if (!values[0]?.trim()) throw new Error('Write an instruction'); return this.command(`/followup ${id} ${values[0]}`); }) }] : []),
       { label: 'Export response & result', run: () => form('EXPORT RESULT', [{ label: 'New output folder' }], async values => { if (!values[0]?.trim()) throw new Error('Choose a new folder'); return this.command(`/export ${id} ${values[0]}`); }) },
       ...(task.kind === 'code' && task.application?.state === 'conflict' ? [{ label: 'Retry applying returned changes', run: () => confirm('APPLY RESULT', 'Apply verified changes only if the recipe worktree is clean and matches its base?', () => this.command(`/apply ${id} yes`)) }] : []),
-      ...(task.kind === 'code' && task.state === 'done' && task.application?.state !== 'conflict' ? [{ label: 'Create pull request', run: () => confirm('CREATE PULL REQUEST', 'After reviewing and testing the result, apply it to your source checkout, commit and open a PR?', () => this.command(`/pr ${id} yes`)) }] : []),
-      ...(['queued', 'interrupted', 'failed', 'declined'].includes(task.state) ? [{ label: 'Assign a cook', run: () => menu('ASSIGN COOK', this.session.membership.state.members.filter(m => m.key !== this.session.store.identity.key).map(m => ({ label: peerLabel(m.name, m.key), run: () => this.command(`/offer ${id} ${m.key}`) }))) }] : []),
+      ...(task.kind === 'code' && task.repository && task.state === 'done' && task.application?.state !== 'conflict' ? [{ label: 'Create pull request', run: () => confirm('CREATE PULL REQUEST', 'After reviewing and testing the result, apply it to your source checkout, commit and open a PR?', () => this.command(`/pr ${id} yes`)) }] : []),
+      ...(['queued', 'interrupted', 'failed', 'declined'].includes(task.state) ? [{ label: 'Assign a cook', run: () => menu('ASSIGN COOK', this.session.membership.state.members.filter(m => m.key !== this.session.store.identity.key && (!task.sourceOwner || task.sourceOwner.key === m.key)).map(m => ({ label: peerLabel(m.name, m.key), run: () => this.command(`/offer ${id} ${m.key}`) }))) }] : []),
       ...(!task.closed && task.stage ? [{ label: 'Close recipe', run: () => confirm('CLOSE RECIPE', 'Close this recipe when you are finished with its stages?', () => this.command(`/close ${id}`)) }] : []),
       ...(['cooking', 'interrupted', 'failed', 'declined'].includes(task.state) ? [{ label: 'Hand off unfinished work', run: () => confirm('HAND OFF RECIPE', 'Request a portable checkpoint, then select another cook?', () => this.command(`/handoff ${id}`)) }] : []),
       ...(!['done', 'cancelled'].includes(task.state) ? [{ label: 'Cancel task', run: () => confirm('CANCEL TASK', 'Stop this task?', () => this.command(`/cancel ${id}`)) }] : []),
@@ -177,6 +192,6 @@ export class AppActions {
       { label: 'Accept & cook', run: () => this.session.engine.harness.executionReady === false ? this.backend('No ready backend. Set it up before accepting this task; nothing was started.') : this.session.store.operation(async () => { await this.session.engine.accept(id, offer); this.options.result({ notice: 'Task accepted. Prompt and source transfer privately.' }); return null; }) },
       { label: 'Decline', run: () => this.command(`/decline ${id}`) },
     ] : [{ label: 'Back to recipes', run: () => null }];
-    return menu('RECIPE ACTIONS', choices, task.title);
+    return menu('RECIPE ACTIONS', choices, task.sourceOwner ? `${task.title}\nSource was shared privately by ${this.session.membership.state.members.find(m => m.key === task.sourceOwner!.key)?.name ?? task.sourceOwner.key.slice(0, 8)}. Further work stays with that cook; export remains available.` : task.title);
   }
 }

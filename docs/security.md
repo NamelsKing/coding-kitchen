@@ -2,6 +2,17 @@
 
 ## Privacy and trust
 
+- Automatic project context requires separate consent to share a cook’s committed
+  source, bound to that exact local registration and existing requester grants.
+  The selector gets eligible IDs/descriptions only; trusted host code validates
+  its choice before exporting a bounded immutable snapshot. Model output cannot
+  choose host paths, remotes or policy.
+- The selected source hash/project/base is bound to the private result delivery.
+  A chief checkout is bound only after independent source/registration matching;
+  otherwise verified files form a private synthetic baseline, with no peer Git
+  objects imported. A source owned only by the cook cannot be automatically
+  forwarded to another cook on retries or follow-ups.
+
 - Hyperswarm discovers peers. Authenticated Noise connections encrypt traffic;
   pinned creator signatures and membership certificates authorize each cook.
   Possession of an invite alone does **not** approve a key.

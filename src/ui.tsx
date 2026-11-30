@@ -99,7 +99,7 @@ export function Dashboard({ view, navigation = initialNavigation(), input = '', 
           <RecipeTable view={view} panel="outgoing" nav={nav} capacity={layout.taskRows} /><RecipeTable view={view} panel="incoming" nav={nav} capacity={layout.taskRows} />
           <Box flexDirection="column" borderStyle="round" borderColor="gray" paddingX={1} height={detailHeight}>
             <Text bold wrap="truncate-end">{nav.detailTab === 'result' ? 'RESULT' : 'RESPONSE'} · {active ? `${active.title} · ${active.id.slice(0, 8)}` : 'TASK DETAILS'}</Text>
-            <Text wrap="truncate-end" color={active ? tint(active.state) : 'gray'}>{active ? `${active.direction === 'outgoing' ? `Sent to ${active.counterparty}` : `From ${active.counterparty}`} · ${active.kind} · ${states[active.state]} · ${active.delivery ?? ''}` : 'Select a task with ↑↓. Press n to write a new one.'}</Text>
+            <Text wrap="truncate-end" color={active ? tint(active.state) : 'gray'}>{active ? `${active.direction === 'outgoing' ? `Sent to ${active.counterparty}` : `From ${active.counterparty}`} · ${active.kind}${active.projectId ? ` · ${active.projectId}` : ''} · ${states[active.state]} · ${active.delivery ?? ''}` : 'Select a task with ↑↓. Press n to write a new one.'}</Text>
             <Text>{output.text}</Text>
             <Box flexGrow={1} />
             <Text dimColor>Lines {output.range} · v Response/Result · Ctrl+↑↓ scroll</Text>
@@ -120,7 +120,7 @@ export function Dashboard({ view, navigation = initialNavigation(), input = '', 
     {view.permission && !workflow && <Box flexDirection="column" borderStyle="round" borderColor="red" paddingX={1}><Text bold color="red">LOCAL TOOL PERMISSION · y allow once · d deny</Text><Text>{view.permission}</Text></Box>}
     <Text color="cyan" wrap="truncate-end">{workflow ? '↑↓ choose · Enter select · Tab fields · Ctrl+V paste · Esc back' : actions}</Text>
     <Text dimColor wrap="truncate-end">{view.notice || ' '}</Text>
-    <Text dimColor wrap="truncate-end">{nav.composing ? 'COMPOSER · Enter sends · Ctrl+V paste · Esc back' : '↑↓ select · PgUp/PgDn page · Home/End · Tab panels · n new recipe · t quick text'}   {view.repository ? `Code: ${view.repository} · ${view.projectId ?? '/project ID required'}` : view.taskMode === 'files' ? 'Files task' : 'Text question'}{view.destinationName ? ` → ${view.destinationName}` : ''}</Text>
+    <Text dimColor wrap="truncate-end">{nav.composing ? 'COMPOSER · Enter sends · Ctrl+V paste · Esc back' : '↑↓ select · PgUp/PgDn page · Home/End · Tab panels · n new recipe · t quick text'}   {view.repository ? `Code: ${view.repository} · ${view.projectId ?? '/project ID required'}` : view.taskMode === 'files' ? 'Files task' : view.taskMode === 'auto' ? 'Agent chooses project' : 'Text question'}{view.destinationName ? ` → ${view.destinationName}` : ''}</Text>
     <Box borderStyle="round" borderColor={nav.composing ? 'yellow' : 'gray'} paddingX={1}><Text color="yellow">chef ❯ </Text><Text wrap="truncate-end">{interactive && nav.composing ? <>{before}<Text inverse>{at}</Text>{after}</> : input || 'Press n to write a task, / for a command'}</Text></Box>
     </Box>
   </Box>;
@@ -144,7 +144,7 @@ export class PermissionGate extends EventEmitter {
   }
 }
 export function LiveDashboard({ session, gate, onCommand, clipboardReader = readText, onLeave = () => {} }: { session: KitchenSession; gate: PermissionGate; onCommand(command: string): Promise<CommandResult>; clipboardReader?(): Promise<string>; onLeave?(): void }): React.JSX.Element {
-  const [, refresh] = useState(0), [nav, setNav] = useState(initialNavigation), [notice, setNotice] = useState(''), [repository, setRepository] = useState<string | null>(null), [selected, setSelected] = useState<string | null>(null), [titleShared, setTitleShared] = useState(false), [destinationName, setDestinationName] = useState<string | null>(null), [taskMode, setTaskMode] = useState('question');
+  const [, refresh] = useState(0), [nav, setNav] = useState(initialNavigation), [notice, setNotice] = useState(''), [repository, setRepository] = useState<string | null>(null), [selected, setSelected] = useState<string | null>(null), [titleShared, setTitleShared] = useState(false), [destinationName, setDestinationName] = useState<string | null>(null), [taskMode, setTaskMode] = useState('auto');
   const [size, setSize] = useState(() => ({ columns: process.stdout.columns || 112, rows: process.stdout.rows || 44 }));
   const { suspendTerminal } = useApp();
   const [flow, setFlow] = useState<Flow | null>(null), [flowVersion, setFlowVersion] = useState(0);

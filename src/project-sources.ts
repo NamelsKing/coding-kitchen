@@ -7,7 +7,7 @@ import { ProjectIdSchema } from './project-policy.js';
 import { KitchenStore, privateDirectory, readPrivateJson } from './store.js';
 import { committedSnapshot, writeVerifiedChanges } from './workspace.js';
 import { readArtifact } from './artifacts.js';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 
 const execute = promisify(execFile);
 const transactions = new WeakMap<KitchenStore, Promise<void>>();
@@ -32,12 +32,16 @@ export function sourceRemote(value: string): string {
   if (!/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]$/.test(host) || /(?:^|\.)(?:localhost|local|internal|test|invalid)$/.test(host) || !/^[a-zA-Z0-9][a-zA-Z0-9._/-]*$/.test(path) || path.includes('..') || path.includes('//')) throw new Error('Use a public DNS host and a normal repository path');
   return value;
 }
-const Project = z.object({ id: ProjectIdSchema, directory: z.string().max(4096).refine(isAbsolute), branch: z.string().transform(sourceBranch),
+const Project = z.object({ id: ProjectIdSchema, description: z.string().max(400).optional(), registrationId: z.string().uuid().optional(), directory: z.string().max(4096).refine(isAbsolute), branch: z.string().transform(sourceBranch),
   remote: z.string().transform(sourceRemote).nullable(), autoRefresh: z.boolean(), addedAt: z.string().datetime(),
   lastCommit: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/).optional(), lastSyncedAt: z.string().datetime().optional(),
 }).strict();
 const Registry = z.object({ version: z.literal(1), projects: z.array(Project).max(64) }).strict().refine(r => new Set(r.projects.map(p => p.id)).size === r.projects.length, 'Duplicate project');
 export type ApprovedProject = z.infer<typeof Project>;
+/** Stable local consent binding; source replacement gets a new registration identity. */
+export function projectSourceKey(project: ApprovedProject): string {
+  return createHash('sha256').update(JSON.stringify({ id: project.id, registrationId: project.registrationId ?? project.addedAt, directory: project.directory, branch: project.branch, remote: project.remote, autoRefresh: project.autoRefresh })).digest('hex');
+}
 export interface SourceGit { (directory: string, args: string[], authenticate: boolean): Promise<string> }
 const FIXED_OPTIONS = ['--no-replace-objects', '-c', `core.hooksPath=${NULL}`, '-c', 'core.fsmonitor=false', '-c', `core.attributesFile=${NULL}`, '-c', 'init.templateDir=',
   '-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always', '-c', 'protocol.ssh.allow=always', '-c', 'protocol.ext.allow=never', '-c', 'protocol.file.allow=never',
@@ -99,8 +103,11 @@ export class ProjectSources {
     const remoteName = options.remoteName ?? 'origin';
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(remoteName)) throw new Error('Invalid configured remote name');
     const remote = options.local ? null : sourceRemote(await this.run(root, ['config', '--local', '--get', `remote.${remoteName}.url`], false));
-    const project = Project.parse({ id, directory: root, branch, remote, autoRefresh: !options.local, addedAt: new Date().toISOString() });
+    const project = Project.parse({ id, registrationId: randomUUID(), directory: root, branch, remote, autoRefresh: !options.local, addedAt: new Date().toISOString() });
     projects.push(project); await this.save(projects); return project;
+  }
+  async describe(id: string, description: string): Promise<void> {
+    await this.transaction(async () => { const projects = await this.list(), project = projects.find(p => p.id === id); if (!project) throw new Error('Project is not registered'); project.description = z.string().max(400).parse(description); await this.save(projects); });
   }
   async get(id: string): Promise<ApprovedProject> {
     ProjectIdSchema.parse(id); const project = (await this.list()).find(p => p.id === id);

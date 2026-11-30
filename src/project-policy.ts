@@ -7,8 +7,10 @@ export const ProjectPolicySchema = z.object({
   version: z.literal(1),
   rules: z.array(z.object({ requester: PeerKey, projects: z.array(ProjectIdSchema).max(64), questions: z.boolean(), files: z.boolean() }).strict()).max(128),
   kitchen: Scope.optional(),
+  localSources: z.array(z.object({ projectId: ProjectIdSchema, registration: z.string().regex(/^[a-f0-9]{64}$/) }).strict()).max(64).optional(),
   denied: z.array(z.object({ requester: PeerKey, projects: z.array(ProjectIdSchema).max(64), questions: z.boolean(), files: z.boolean() }).strict()).max(128).optional(),
 }).strict().superRefine((policy, ctx) => {
+  if (policy.localSources && new Set(policy.localSources.map(s => s.projectId)).size !== policy.localSources.length) ctx.addIssue({ code: 'custom', message: 'Duplicate local source ID' });
   if (policy.denied && (new Set(policy.denied.map(r => r.requester)).size !== policy.denied.length || policy.denied.some(r => new Set(r.projects).size !== r.projects.length))) ctx.addIssue({ code: 'custom', message: 'Duplicate denial rule' });
   if (new Set(policy.rules.map(rule => rule.requester)).size !== policy.rules.length) ctx.addIssue({ code: 'custom', message: 'Duplicate requester rule' });
   if (policy.rules.some(rule => new Set(rule.projects).size !== rule.projects.length)) ctx.addIssue({ code: 'custom', message: 'Duplicate project ID' });
@@ -61,5 +63,14 @@ export function setRequesterPermission(policy: ProjectPolicy, requester: string,
   if (kind === 'code') rule.projects = enabled ? rule.projects.filter(p => p !== id) : [...new Set([...rule.projects, id!])];
   else rule[kind === 'question' ? 'questions' : 'files'] = !enabled;
   next.denied = denied.filter(r => r.projects.length || r.questions || r.files);
+  return ProjectPolicySchema.parse(next);
+}
+
+/** Separate local consent for disclosing committed cook source to authorized requesters. */
+export function setLocalSource(policy: ProjectPolicy, projectId: string, enabled: boolean, registration?: string): ProjectPolicy {
+  ProjectIdSchema.parse(projectId);
+  const next = ProjectPolicySchema.parse(policy), current = (next.localSources ?? []).filter(source => source.projectId !== projectId);
+  if (enabled) current.push({ projectId, registration: z.string().regex(/^[a-f0-9]{64}$/).parse(registration) });
+  next.localSources = current;
   return ProjectPolicySchema.parse(next);
 }

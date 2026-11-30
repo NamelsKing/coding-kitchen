@@ -7,7 +7,7 @@ import { packChanges, readArtifact, safeRelativePath, type VerifiedArtifact } fr
 import { cleanTaskGit, committedSnapshot, writeVerifiedChanges } from './workspace.js';
 
 const Commit = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
-export const RecipeWorktreeSchema = z.object({ directory: z.string(), metadata: z.string(), base: Commit, head: Commit }).strict();
+export const RecipeWorktreeSchema = z.object({ directory: z.string(), metadata: z.string(), base: Commit, head: Commit, sourceBase: Commit.optional() }).strict();
 export type RecipeWorktree = z.infer<typeof RecipeWorktreeSchema>;
 const Intent = z.object({ digest: z.string().regex(/^[a-f0-9]{64}$/), base: Commit, commit: Commit, backup: z.string(), applied: z.boolean() }).strict();
 
@@ -41,6 +41,44 @@ export async function createRecipeWorktree(parent: string, repository: string, s
   } catch (error) { await rm(directory, { recursive: true, force: true }); await rm(metadata, { recursive: true, force: true }); throw error; }
 }
 
+/** Build a private baseline from verified regular files; no peer Git objects or URLs are imported. */
+export async function createSnapshotRecipeWorktree(parent: string, snapshot: Buffer, taskId: string, sourceBase: string): Promise<RecipeWorktree> {
+  const source = await readArtifact(snapshot, { taskId, baseCommit: sourceBase });
+  if (source.patch.length || source.manifest.deleted.length) throw new Error('Invalid recipe source snapshot');
+  await privateDirectory(parent);
+  const metadata = join(parent, 'git'), directory = join(parent, 'worktree'), index = join(parent, `index-${randomUUID()}`), env = { GIT_INDEX_FILE: index };
+  await mkdir(metadata, { mode: 0o700 });
+  try {
+    await cleanTaskGit(metadata, ['init', '--bare', '--quiet', `--object-format=${sourceBase.length === 64 ? 'sha256' : 'sha1'}`]);
+    await mkdir(join(metadata, 'info'), { recursive: true, mode: 0o700 });
+    await writeFile(join(metadata, 'info', 'attributes'), '* -filter -text -eol -ident -working-tree-encoding\n', { mode: 0o600 });
+    await cleanTaskGit(metadata, ['read-tree', '--empty'], env);
+    for (const file of source.manifest.files) {
+      const blob = join(parent, `blob-${randomUUID()}`);
+      try {
+        await writeFile(blob, source.files.get(file.path)!, { flag: 'wx', mode: 0o600 });
+        const hash = (await cleanTaskGit(metadata, ['hash-object', '--no-filters', '-w', '--', blob])).toString().trim();
+        await cleanTaskGit(metadata, ['update-index', '--add', '--cacheinfo', `${file.mode & 0o111 ? '100755' : '100644'},${hash},${safeRelativePath(file.path)}`], env);
+      } finally { await rm(blob, { force: true }); }
+    }
+    const hash = (await cleanTaskGit(metadata, ['write-tree'], env)).toString().trim();
+    const base = (await cleanTaskGit(metadata, ['commit-tree', hash, '-m', `Kitchen source ${sourceBase}`], { GIT_AUTHOR_NAME: 'Coding Kitchen', GIT_AUTHOR_EMAIL: 'kitchen@localhost', GIT_COMMITTER_NAME: 'Coding Kitchen', GIT_COMMITTER_EMAIL: 'kitchen@localhost', GIT_AUTHOR_DATE: '2000-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2000-01-01T00:00:00Z' })).toString().trim();
+    await cleanTaskGit(metadata, ['update-ref', 'refs/heads/recipe', base]);
+    await cleanTaskGit(metadata, ['worktree', 'add', '--quiet', '--no-checkout', directory, 'recipe']);
+    const tree = { directory: await realpath(directory), metadata: await realpath(metadata), base, head: base, sourceBase };
+    await run(tree, ['read-tree', base]); await writeVerifiedChanges(directory, source); await assertRecipeClean(tree);
+    return tree;
+  } catch (error) { await rm(directory, { recursive: true, force: true }); await rm(metadata, { recursive: true, force: true }); throw error; }
+  finally { await rm(index, { force: true }); }
+}
+
+export async function recipeApplicationArtifact(tree: RecipeWorktree, artifact: VerifiedArtifact): Promise<VerifiedArtifact> {
+  if (!tree.sourceBase || artifact.manifest.baseCommit !== tree.sourceBase) return artifact;
+  return readArtifact(await packChanges({ taskId: artifact.manifest.taskId, baseCommit: tree.base, comment: artifact.manifest.comment, patch: artifact.patch,
+    files: artifact.manifest.files.map(file => ({ path: file.path, bytes: artifact.files.get(file.path)!, executable: !!(file.mode & 0o111) })), deleted: artifact.manifest.deleted,
+  }), { taskId: artifact.manifest.taskId, baseCommit: tree.base });
+}
+
 export async function assertRecipeClean(tree: RecipeWorktree, expected = tree.head): Promise<void> {
   if (await run(tree, ['rev-parse', 'HEAD']) !== expected) throw new Error('Recipe HEAD changed; result kept for review');
   // Include ignored files as well: no local work may be silently overwritten.
@@ -57,11 +95,12 @@ export async function recipeSnapshot(tree: RecipeWorktree, taskId: string): Prom
 /** Full recipe delta, regenerated locally for the chief's explicit PR action. */
 export async function recipeChanges(tree: RecipeWorktree, taskId: string, base: string): Promise<VerifiedArtifact> {
   await assertRecipeClean(tree);
-  const before = await readArtifact((await committedSnapshot(tree.directory, base, taskId)).bytes, { taskId, baseCommit: base });
+  const gitBase = tree.sourceBase === base ? tree.base : base;
+  const before = await readArtifact((await committedSnapshot(tree.directory, gitBase, taskId)).bytes, { taskId, baseCommit: gitBase });
   const after = await readArtifact((await recipeSnapshot(tree, taskId)).bytes, { taskId, baseCommit: tree.head });
   const changed = after.manifest.files.filter(file => !before.files.get(file.path)?.equals(after.files.get(file.path)!) || before.manifest.files.find(old => old.path === file.path)?.mode !== file.mode);
   return readArtifact(await packChanges({ taskId, baseCommit: base, comment: 'Verified recipe stages',
-    patch: await cleanTaskGit(tree.directory, ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--binary', '--full-index', base, tree.head]),
+    patch: await cleanTaskGit(tree.directory, ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--binary', '--full-index', gitBase, tree.head]),
     files: changed.map(file => ({ path: file.path, bytes: after.files.get(file.path)!, executable: !!(file.mode & 0o111) })),
     deleted: [...before.files.keys()].filter(path => !after.files.has(path)),
   }), { taskId, baseCommit: base });

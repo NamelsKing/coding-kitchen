@@ -109,7 +109,7 @@ test('chief sends without a backend, while Accept and Auto route to backend setu
     const session = new KitchenSession(store, settings, { id: 'codex', executionReady: false, allowance: async () => unknownAllowance(), run: async () => { throw new Error('must not launch'); } });
     const commands: string[] = [], results: unknown[] = [];
     const actions = new AppActions(session, { command: async line => { commands.push(line); return {}; }, result: value => results.push(value), leave() {}, suspend: async action => action() });
-    const recipe = await actions.recipe(); assert(recipe.choices!.some(c => c.label === 'Question'));
+    const recipe = await actions.recipeOptions(); assert(recipe.choices!.some(c => c.label === 'Question'));
     const cook = await recipe.choices![0]!.run(); const write = await cook!.choices![0]!.run();
     let sent = false;
     session.engine.submit = async () => { sent = true; return { id: randomUUID(), state: 'queued' } as any; };

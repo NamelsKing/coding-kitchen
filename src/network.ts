@@ -30,7 +30,7 @@ export const PublicControlSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('governance.suggest'), key: Key, name: CookNameSchema }).strict(),
 ]);
 export type PublicControl = z.infer<typeof PublicControlSchema>;
-export const WIRE_VERSION = 4;
+export const WIRE_VERSION = 5;
 const Hello = z.object({ type: z.literal('hello'), version: z.literal(WIRE_VERSION), kitchenId: Key, proof: Key }).strict();
 const MAX_RECEIVE_QUEUE_BYTES = 2 * 1024 * 1024;
 const RECEIVE_HIGH_WATER = 512 * 1024;
@@ -40,7 +40,7 @@ const HistoryStart = z.object({ type: z.literal('membership.start'), size: z.num
 const HistoryChunk = z.object({ type: z.literal('membership.chunk'), index: z.number().int().nonnegative(), data: z.string().max(24_000).regex(/^[A-Za-z0-9+/]*={0,2}$/) }).strict();
 const HistoryEnd = z.object({ type: z.literal('membership.end') }).strict();
 export const JoinRequestSchema = z.object({ type: z.literal('join.request'), name: CookNameSchema }).strict();
-const PRIVATE_TYPES = new Set(['recipe.close', 'task.offer', 'task.claim', 'task.accept', 'task.decline', 'task.policy.denied', 'task.payload', 'task.stream', 'task.result', 'task.cancel', 'task.checkpoint.request', 'task.checkpoint', 'task.ping', 'task.pong', 'task.delivery.offer', 'task.delivery.ready', 'task.delivery.ack', 'task.delivery.reject', 'transfer.start', 'transfer.chunk', 'transfer.end']);
+const PRIVATE_TYPES = new Set(['task.route', 'recipe.close', 'task.offer', 'task.claim', 'task.accept', 'task.decline', 'task.policy.denied', 'task.payload', 'task.stream', 'task.result', 'task.cancel', 'task.checkpoint.request', 'task.checkpoint', 'task.ping', 'task.pong', 'task.delivery.offer', 'task.delivery.ready', 'task.delivery.ack', 'task.delivery.reject', 'transfer.start', 'transfer.chunk', 'transfer.end']);
 interface PeerConnection {
   key: PeerKey; channel: FrameChannel; hello: boolean; authorized: boolean; receivedJoin: boolean; sentJoin: boolean;
   incomingHistory?: { size: number; hash: string; chunks: Buffer[]; received: number; index: number };

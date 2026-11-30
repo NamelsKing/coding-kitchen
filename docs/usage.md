@@ -7,7 +7,7 @@ offers, tasks you are executing, and available work from other cooks. The right
 panel lists cooks and people waiting for admission.
 
 Use **Tab / ← →** to choose a panel and **↑ ↓** to select a row. Press **n** to
-open the guided recipe form, **t** for quick text, **/** for an advanced command, and **Esc** to return to navigation. Ordinary
+open the single-field request form, **t** for quick text, **/** for an advanced command, and **Esc** to return to navigation. Ordinary
 letters never invoke shortcuts while you are typing.
 
 Paste with your terminal’s normal shortcut (**Cmd+V** on macOS, typically
@@ -36,7 +36,7 @@ require another review. Without a ready backend, acceptance opens setup instead.
 Select a cook and press **Enter** to start a request addressed to that identity.
 
 **m** opens the main menu; **p** Projects; **b** Backend; **s** Settings;
-**i** Invite & kitchen; **n** New recipe. Choices support mouse clicks in compatible
+**i** Invite & kitchen; **n** New recipe. New recipe sends one prompt with automatic cook/context choice. **Menu → Recipe options** retains explicit type, chief-project and recipient selection. Choices support mouse clicks in compatible
 terminals, or arrows and Enter. Forms accept bounded pasted text and paths.
 
 Settings controls the coding CLI, pickup, allowance disclosure, daily cook hours
@@ -54,6 +54,16 @@ the same kitchen. Local recipe trees retain their stable paths; archived records
 are kept under the private state directory's `kitchen-history` folder.
 
 ## Advanced commands
+
+The cook’s agent routes automatic requests only across registered projects whose
+exact registration has local-source consent and whose requester grant permits
+that project. No project is opened based on a model-supplied path. A selected
+committed snapshot is verified before creating the chief’s recipe tree. Code
+follow-ups continue that checkpoint. Private cook-only source cannot be silently
+forwarded to another cook during reassignment; independently matching chief source
+uses the ordinary handoff flow. Removing a source registration revokes its sharing
+consent. Wire version **5** carries private selection/source provenance; older
+peers must update.
 
 The guided app covers the ordinary workflow. These commands remain available for
 explicit local operations and existing integrations:
@@ -152,7 +162,7 @@ locally. Delivery retries on reconnection and after restart until acknowledged.
 Retries do not duplicate results, and superseded attempts cannot replace current
 work. Membership revocation is separate from liveness and stops unauthorized
 activity immediately. Restarting an interrupted model run never silently resumes it.
-Kitchen wire protocol is **v4**; upgrade all peers together. Existing saved settings
+Kitchen wire protocol is **v5**; upgrade all peers together. Existing saved settings
 and code artifacts remain readable.
 
 ## Cook project policy
@@ -160,8 +170,9 @@ and code artifacts remain readable.
 Incoming work is **denied by default**, including after upgrading older settings.
 Kitchen admission permits communication; each cook separately approves work.
 Code grants match both the authenticated requester's key and an opaque project
-ID. IDs are labels, never paths on the cook's machine. The source still arrives
-as an untrusted snapshot in a fresh task workspace.
+ID. IDs are labels, never paths on the cook's machine. Explicit code requests
+provide an untrusted requester snapshot. Automatic context can instead use the
+cook's separately consented committed source. Both run in a fresh task workspace.
 
 On the cook, using the requester's displayed key:
 
@@ -192,3 +203,14 @@ Then `/use app` selects it. Host Git fetches only the pinned source; each recipe
 gets its own private worktree at that commit. Follow-ups use the recipe checkpoint
 instead of pulling unrelated new upstream work. Cook folders and credentials are
 never selected by the chief's prompt.
+
+### Granting access when local-source sharing is enabled
+
+`/project allow KEY ID` grants processing of requester snapshots when local-source
+sharing is off. If cook-source consent is configured, it refuses unless you use
+`/project allow KEY ID source`, explicitly acknowledging that this requester may
+also receive committed local source. The guarded app permission screens show the
+same disclosure and audience. `/project deny KEY ID` always revokes access without
+an acknowledgment. Local-source consent alone never broadens requester grants.
+`/auto-route` returns the quick composer to automatic context; `/question`,
+`/files` and `/use ID` choose explicit modes.

@@ -9,12 +9,12 @@ import type { PermissionGate } from './ui.js';
 import type { Screen } from './view.js';
 import { AUDIT_COMMANDS, type AuditMetadata } from './logging.js';
 import { setRequesterPermission, ProjectIdSchema } from './project-policy.js';
-import { ProjectSources } from './project-sources.js';
+import { ProjectSources, projectSourceKey } from './project-sources.js';
 import { recipeChanges } from './recipe-worktree.js';
 
-export interface CommandResult { notice?: string; repository?: string | null; projectId?: string; selected?: string | null; titleShared?: boolean; destinationName?: string | null; screen?: Screen; taskMode?: 'question' | 'code' | 'files'; stageDetail?: { id: string; text: string; resultInfo: string } }
+export interface CommandResult { notice?: string; repository?: string | null; projectId?: string; selected?: string | null; titleShared?: boolean; destinationName?: string | null; screen?: Screen; taskMode?: 'question' | 'code' | 'files' | 'auto'; stageDetail?: { id: string; text: string; resultInfo: string } }
 
-export const COMMAND_HELP = '/help · /config · /logs · /invite · /to COOK|auto · /accept ID · /decline ID · /claim ID · /offer ID COOK · /show ID · /followup ID TEXT · /close ID · /stage ID NUMBER · /cancel ID · /handoff ID · /use PROJECT · /sync [PROJECT] · /repo PATH · /project ID · /project allow|deny KEY ID · /projects · /questions KEY on|off · /file-tasks KEY on|off · /question · /files · /export ID NEW_DIRECTORY · /hours unlimited|0–24 · /recovery manual|auto · /title TEXT · /share-title on|off · /auto on|off · /limits on|off · /harness codex|claude|cursor|pi · /admit KEY · /suggest KEY NAME · /remove KEY · /lock · /vote ID yes|no · /apply ID yes · /pr ID yes · /refresh · /usage · /quit';
+export const COMMAND_HELP = '/help · /config · /logs · /invite · /to COOK|auto · /accept ID · /decline ID · /claim ID · /offer ID COOK · /show ID · /followup ID TEXT · /close ID · /stage ID NUMBER · /cancel ID · /handoff ID · /use PROJECT · /sync [PROJECT] · /repo PATH · /project ID · /project allow|deny KEY ID [source] · /projects · /questions KEY on|off · /file-tasks KEY on|off · /question · /files · /export ID NEW_DIRECTORY · /hours unlimited|0–24 · /recovery manual|auto · /title TEXT · /share-title on|off · /auto on|off · /limits on|off · /harness codex|claude|cursor|pi · /admit KEY · /suggest KEY NAME · /remove KEY · /lock · /vote ID yes|no · /apply ID yes · /pr ID yes · /refresh · /usage · /quit';
 export function uniqueId(prefix: string | undefined, ids: Iterable<string>): string {
   if (!prefix || prefix.length < 4) throw new Error('Use at least four characters of the displayed ID/key');
   const matches = [...ids].filter(id => id.startsWith(prefix));
@@ -22,14 +22,14 @@ export function uniqueId(prefix: string | undefined, ids: Iterable<string>): str
 }
 const toggle = (word?: string): boolean => { if (!['on', 'off'].includes(word ?? '')) throw new Error('Choose on or off'); return word === 'on'; };
 export function commandHandler(session: KitchenSession, gate: PermissionGate, quit: () => void) {
-  let files = false;
+  let files = false, automaticContext = true;
   let repository: string | null = null, title: string | undefined, shareTitle = false, destination: string | undefined, projectId: string | undefined;
   const execute = async (line: string): Promise<CommandResult> => {
     const engine = session.engine;
     if (!line.trim()) return {};
     if (!line.startsWith('/')) {
       if (repository && !projectId) throw new Error('Choose /project ID before sending a Code task. The cook must approve that ID for your key.');
-      const task = await engine.submit(line, { ...(repository ? { repository, projectId: projectId! } : {}), ...(files ? { kind: 'files' as const } : {}), ...(title ? { title } : {}), ...(destination ? { worker: destination } : {}), shareTitle }); title = undefined;
+      const task = await engine.submit(line, { ...(repository ? { repository, projectId: projectId! } : {}), ...(files ? { kind: 'files' as const } : automaticContext && !repository ? { kind: 'auto' as const } : {}), ...(title ? { title } : {}), ...(destination ? { worker: destination } : {}), shareTitle }); title = undefined;
       return { selected: task.id, notice: `Recipe ${task.id.slice(0, 8)} ${task.state}.` };
     }
     const [command, ...args] = line.trim().split(/\s+/);
@@ -41,10 +41,11 @@ export function commandHandler(session: KitchenSession, gate: PermissionGate, qu
       const name = session.membership.state.members.find(member => member.key === key)!.name;
       return { destinationName: name, notice: `Next tasks go to ${name}. Use /to auto for automatic selection.` };
     }
+    if (command === '/auto-route') { automaticContext = true; files = false; repository = null; projectId = undefined; return { taskMode: 'auto', repository: null, notice: 'The cook’s agent chooses project context for the next request.' }; }
     if (command === '/help') return { screen: 'help', notice: 'Keyboard controls and commands.' };
     if (command === '/use') {
       const project = await new ProjectSources(session.store).get(args[0] ?? '');
-      repository = project.directory; projectId = project.id; files = false;
+      repository = project.directory; projectId = project.id; files = false; automaticContext = false;
       return { repository, projectId, taskMode: 'code', notice: `Using ${project.id}; source is refreshed before each new task. Host working tree is unchanged.` };
     }
     if (command === '/sync') {
@@ -55,10 +56,10 @@ export function commandHandler(session: KitchenSession, gate: PermissionGate, qu
     if (command === '/projects') { const policy = engine.projectPolicy; return { notice: `Kitchen: code [${policy.kitchen?.projects.join(', ') || 'none'}], questions ${policy.kitchen?.questions ? 'on' : 'off'}, files ${policy.kitchen?.files ? 'on' : 'off'}. Member rules: ${policy.rules.length}; explicit denials: ${policy.denied?.length ?? 0}. Manage effective access in Projects.` }; }
     if (command === '/project') {
       if (args.length === 1 && !['allow', 'deny'].includes(args[0]!)) { projectId = ProjectIdSchema.parse(args[0]); return { projectId, notice: `Outgoing Code project: ${projectId}. This does not grant any cook access.` }; }
-      if (args.length !== 3 || !['allow', 'deny'].includes(args[0] ?? '')) throw new Error('Use /project ID or /project allow|deny REQUESTER_KEY ID');
+      if (args.length < 3 || args.length > 4 || !['allow', 'deny'].includes(args[0] ?? '') || args.length === 4 && (args[0] !== 'allow' || args[3] !== 'source')) throw new Error('Use /project ID or /project allow|deny REQUESTER_KEY ID [source]');
       const peer = cook(args[1]), id = ProjectIdSchema.parse(args[2]);
-      await session.updateProjectPolicy(current => setRequesterPermission(current, peer, 'code', args[0] === 'allow', id));
-      return { notice: `${args[0] === 'allow' ? 'Allowed' : 'Revoked'} Code project ${id} for ${peer.slice(0, 8)}. Questions/Files keep separate permissions.` };
+      await session.updateProjectPolicy(current => { if (args[0] === 'allow' && current.localSources?.some(source => source.projectId === id) && args[3] !== 'source') throw new Error('Local-source sharing is configured. Use the app’s member permission screen, or append source to explicitly allow this member to receive committed local source.'); return setRequesterPermission(current, peer, 'code', args[0] === 'allow', id); });
+      return { notice: `${args[0] === 'allow' ? 'Allowed' : 'Revoked'} Code project ${id} for ${peer.slice(0, 8)}. Questions/Files keep separate permissions.${args[0] === 'allow' && engine.projectPolicy.localSources?.some(source => source.projectId === id) ? ' This member may also receive the consented committed local source.' : ''}` };
     }
     if (command === '/questions' || command === '/file-tasks') {
       if (args.length !== 2) throw new Error('Use /questions KEY on|off or /file-tasks KEY on|off');
@@ -74,8 +75,8 @@ export function commandHandler(session: KitchenSession, gate: PermissionGate, qu
     if (command === '/refresh') { await engine.refreshAllowance(); return { notice: 'Allowance refreshed.' }; }
     if (command === '/quit') { quit(); return {}; }
     if (command === '/repo') { const path = line.slice(6).trim(); if (!path) throw new Error('Provide a repository path after /repo'); repository = resolve(path); files = false; return { repository, taskMode: 'code', notice: 'Next task sends a clean committed snapshot to its accepting cook.' }; }
-    if (command === '/files') { repository = null; files = true; return { repository, taskMode: 'files', notice: 'Next task returns independent files from its isolated task folder.' }; }
-    if (command === '/question') { repository = null; files = false; return { repository, taskMode: 'question', notice: 'Next recipe is a text question.' }; }
+    if (command === '/files') { automaticContext = false; repository = null; files = true; return { repository, taskMode: 'files', notice: 'Next task returns independent files from its isolated task folder.' }; }
+    if (command === '/question') { automaticContext = false; repository = null; files = false; return { repository, taskMode: 'question', notice: 'Next recipe is a text question.' }; }
     if (command === '/title') { title = terminalText(line.slice(7).trim()).slice(0, 120); return { notice: `Next title: ${title}` }; }
     if (command === '/share-title') { shareTitle = toggle(args[0]); return { titleShared: shareTitle, notice: `Title visibility: ${shareTitle ? 'approved cooks' : 'participants only'}` }; }
     if (command === '/followup') {
@@ -139,7 +140,8 @@ export function commandHandler(session: KitchenSession, gate: PermissionGate, qu
       }
       if (task.recipeWorktree && task.application?.state !== 'applied') throw new Error('Resolve the current stage before opening a PR');
       if (!task.repository || !task.resultPath || !task.baseCommit || task.state !== 'done') throw new Error('No verified code result for this recipe');
-      const base = task.recipeWorktree?.base ?? task.baseCommit;
+      if (task.repositoryRegistration) { const project = await new ProjectSources(session.store).get(task.projectId ?? ''); if (projectSourceKey(project) !== task.repositoryRegistration || project.directory !== task.repository) throw new Error('Chief project registration changed; this result cannot write the former checkout.'); }
+      const base = task.recipeWorktree?.sourceBase ?? task.recipeWorktree?.base ?? task.baseCommit;
       const artifact = task.recipeWorktree ? await recipeChanges(task.recipeWorktree, task.id, base) : await readArtifact(await readFile(task.resultPath), { taskId: task.id, baseCommit: base });
       if (command === '/apply') {
         const backup = await applyArtifact(task.repository, artifact, join(session.store.root, 'backups'));

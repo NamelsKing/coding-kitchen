@@ -3,7 +3,7 @@
 Build first, then import from the local package. The public entrypoint exports
 `KitchenStore`, `KitchenSession`, `TaskEngine`, `Membership`, `AcpHarness`,
 allowance helpers and archive/workspace functions. Protocol and persisted state
-use wire protocol v4, settings v1 and code artifacts v1 (Files artifacts v2); this early API can change before a stable release.
+use wire protocol v5, settings v1 and code artifacts v1 (Files artifacts v2); this early API can change before a stable release.
 
 ```ts
 import {
@@ -191,8 +191,7 @@ letters/numbers/dots/underscores/hyphens and cannot select a host folder. Their
 contents are still untrusted; labels do not prove repository provenance.
 Policy is checked on offers, acceptance, input, execution and result delivery.
 Revocation aborts affected work before network waits and blocks late messages.
-It cannot retract data already sent. Old saved records remain readable; wire v2
-peers cannot silently omit v3 controls. Runtime isolation is a separate mandatory
+It cannot retract data already sent. Old saved records remain readable; incompatible peers cannot silently omit protocol controls. Runtime isolation is a separate mandatory
 gate: policy approval alone never makes `executionReady` true.
 
 ## Operational logging
@@ -269,3 +268,19 @@ allowance remains unknown rather than being inferred from context/token usage.
 formats it for the terminal. `coding-kitchen doctor --json --harness pi` exposes
 that checklist through the CLI. It checks tools and a local engine, and does not
 inspect provider sign-in, run agents, install packages or grant task permissions.
+
+## Cook-local automatic routing
+
+`engine.submit(prompt, {kind: 'auto'})` defers context selection to the accepting
+cook. Do not combine `auto` with `repository` or `projectId`; use an explicit code
+request for a chief-selected source. `task.routing` records the selected kind,
+project/base/source hash where applicable. It is private and bound to delivery
+provenance. `task.sourceOwner` restricts forwarding of cook-only source.
+
+Use `projectSourceKey(await sources.get(id))` to bind local-source consent to the
+current registration. `setLocalSource(policy, id, true, registrationKey)` changes
+only disclosure consent; existing kitchen/per-member code grants remain separate.
+Removing/re-registering a source cannot inherit an old consent. Scope edits use
+`session.updateProjectPolicy(current => next)` to preserve concurrent revocations.
+The selector sees only eligible IDs and owner descriptions in an isolated empty
+workspace; strict output cannot select a host path or authorize a new project.

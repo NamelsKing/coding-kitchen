@@ -40,7 +40,7 @@ test('guided actions create, join, admit by name, allow an incoming ID and retur
     await writeFile(join(repo, 'parser.ts'), 'export function first(items: string[]) { return items[0] as string | undefined; }\n');
     await git(repo, ['add', '.']); await git(repo, ['-c', 'user.name=Example', '-c', 'user.email=example@localhost', 'commit', '--quiet', '-m', 'Parser']);
     const projects = await actions[0]!.projects(), add = await projects.choices![0]!.run(); await add!.submit!(['parser', repo, '', 'local']);
-    const incoming = (await actions[1]!.projects()).choices!.find(c => c.label === 'Allow incoming project by ID')!;
+    const incoming = (await actions[1]!.projects()).choices!.find(c => c.label === 'Allow project requests by ID')!;
     const allow = await incoming.run(), allowConfirm = await allow!.submit!(['parser']); await allowConfirm!.choices![1]!.run();
     const project = await actions[0]!.project('parser'), choose = await project.choices![0]!.run();
     const sam = choose!.choices!.find(c => c.label.startsWith('Sam ·'))!, write = await sam.run(); await write!.submit!(['Handle empty input in first().', 'Handle empty input']);

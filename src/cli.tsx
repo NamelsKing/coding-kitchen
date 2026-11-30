@@ -7,6 +7,7 @@ import { render } from 'ink';
 import { KitchenStore, type Settings } from './store.js';
 import { createInvite, decodeInvite, encodeInvite } from './membership.js';
 import { configuredHarness, KitchenSession } from './session.js';
+import { setLocalSource, denyAllProjects } from './project-policy.js';
 import { ProjectSources } from './project-sources.js';
 import { enterKitchen } from './kitchen-lifecycle.js';
 import { runInteractive } from './interactive-app.js';
@@ -84,7 +85,7 @@ async function main(): Promise<void> {
         console.log(`Pinned ${project.id}. ${project.autoRefresh ? 'New tasks fetch its approved branch automatically.' : 'New tasks use its committed local branch.'} Incoming requester grants remain separate.`); return;
       }
       if (target === 'sync') { const result = await sources.sync(id); try { console.log(`${id}: ${result.base}. Host working tree unchanged.`); } finally { await result.release(); } return; }
-      if (target === 'remove') { await sources.remove(id); console.log(`Removed project ${id}. Existing task bases and staged results remain unchanged.`); return; }
+      if (target === 'remove') { if (saved) { saved.projectPolicy = setLocalSource(saved.projectPolicy ?? denyAllProjects(), id, false); await store.saveSettings(saved); } await sources.remove(id); console.log(`Removed project ${id}. Existing task bases and staged results remain unchanged.`); return; }
       throw new Error('Use project add|clone|list|sync|remove');
     }
     if (command === 'runtime') {

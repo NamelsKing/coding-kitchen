@@ -15,7 +15,7 @@ export async function exportTaskResult(task: Task, directory: string): Promise<v
     else {
       if (!task.baseCommit) throw new Error('Code task has no committed base');
       const verified = task.recipeWorktree && task.application?.state === 'applied'
-        ? await recipeChanges(task.recipeWorktree, task.id, task.recipeWorktree.base)
+        ? await recipeChanges(task.recipeWorktree, task.id, task.recipeWorktree.sourceBase ?? task.recipeWorktree.base)
         : await readArtifact(bytes, { taskId: task.id, baseCommit: task.baseCommit });
       result = { name: 'changes.patch', bytes: verified.patch };
     }

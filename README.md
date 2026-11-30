@@ -9,9 +9,10 @@
 
 **Make the most of your team's coding-agent allowance.**
 
-Coding Kitchen helps small dev teams put unused allowance to work. Send a task
-to an available teammate, get the answer and code changes back, then review and
-continue the recipe in a local Git worktree.
+Coding Kitchen helps small dev teams put unused allowance to work. Send a request
+to an available teammate, let their agent choose approved project context, and get
+the answer and code changes back. Review and continue the recipe in a local Git
+worktree.
 
 > **P2P by design. No kitchen server to deploy or manage.** Participants discover
 > each other and exchange tasks, progress and results over encrypted peer connections.
@@ -75,37 +76,41 @@ When the initial team is ready, choose **Invite & kitchen → Lock kitchen**.
 Later additions and removals need a majority of approved members, with votes
 available in **Cooks & membership**.
 
-### 3. Set up a project and cook
+### 3. Let cooks provide project context
 
-On the chief's computer, open **Projects** (**p**) → **Add existing project folder**
-or **Clone a project into a new folder**. Choose a short project ID and paste the
-local folder. New code recipes use its committed source and a dedicated recipe
-Git worktree; your original checkout stays unchanged.
+A cook opens **Backend** (**b**) for requirements, isolated setup, native sign-in
+and verification. Sign-in returns to the app; credentials never enter a task.
 
-A cook opens **Backend** (**b**) for the requirement check, isolated runtime setup,
-native sign-in and verification. These are app actions. Sign-in temporarily uses
-the terminal, then returns to the app; credentials never enter a task.
+Under **Projects** (**p**), add or clone a project once, then choose **Enable
+cooking from this project**. The confirmation says who may receive its committed
+source. Existing requester restrictions are preserved; old snapshot permissions
+do not silently enable local-source sharing. An optional project description helps
+the agent distinguish several projects. Text questions and standalone files have
+separate permission switches.
 
-Under **Projects**, enable cooking for the agreed project ID. A cook can use
-**Allow incoming project by ID** without maintaining another checkout: source
-arrives privately from the chief after acceptance. Text questions and standalone
-files have their own switches. Member-specific restrictions are under
-**Cooks & membership → name → Incoming access**.
+### 4. Write a request and send it
 
-### 4. Send, review, continue
+Choose **New recipe** (**n**), type or paste your request, and press **Enter**.
+There is no mandatory project, task-type or recipient selection. Kitchen chooses
+an available cook; its agent selects relevant context from projects that cook
+explicitly approved, or handles the request without a project when permitted.
+**Menu → Recipe options** retains explicit overrides.
 
-Choose **New recipe** (**n**) → task type → project → cook, then type or paste your
-request. An optional shared title is the only task text visible to other members.
-The cook selects the offer under **Incoming**, presses **Enter**, and chooses
-**Accept & cook**. If the backend isn't ready, the app offers setup and starts no work.
-Manual pickup is the default; automatic pickup and daily cook hours are in **Settings**.
+<img src="docs/screenshots/new-recipe.png" width="720" alt="Single prompt field for a new recipe; project and cook selection are automatic" />
 
-<img src="docs/screenshots/accept-recipe.png" width="720" alt="Recipe actions with Accept and cook selected in the terminal app" />
+The cook selects the offer under **Incoming** and chooses **Accept & cook**.
+Without a ready backend the app opens setup and starts no work. Manual pickup is
+the default; automatic pickup and daily cook hours are in **Settings**.
 
-Progress and the final response return privately. Verified changes land in the
-recipe worktree; conflicts wait for review. **Enter** on a recipe opens follow-up,
-export, reassignment and closing actions. Continue through several stages and
-close the recipe when you're done. Creating a PR remains an explicit local action.
+The response identifies the selected project. Verified changes land in a private
+chief-side recipe Git worktree, even without a chief checkout. An independently
+matching registered chief project can be used for an explicit PR action; otherwise
+export remains available. Original checkouts stay unchanged.
+
+Cook-only source stays private to its owner and requester. Reassignment waits for
+that source owner unless the chief independently has matching source. Follow-up
+code stages keep the selected project and current recipe checkpoint, with fresh
+agent sessions. **Enter** on a recipe opens its actions; close it when you're done.
 
 To switch teams, choose **Invite & kitchen → Leave kitchen**. This computer
 disconnects and returns to **Create / Join**. Local history, source folders,
@@ -122,6 +127,8 @@ Advanced commands and API usage are in the [workflow reference](docs/usage.md).
 - Continue recipes over several stages in a chief-side Git worktree; close them when you're done.
 - Review/export changes or hand unfinished work to another cook.
 - Keep admission, project access and tool permissions under the cook's control.
+
+All kitchen participants need the same protocol-compatible build.
 
 ## Documentation
 

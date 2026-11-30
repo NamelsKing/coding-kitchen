@@ -29,6 +29,7 @@ export type Panel = 'outgoing' | 'incoming' | 'cooks';
 export interface RecipeView {
   id: string; title: string; state: string; day: string; direction: 'outgoing' | 'incoming';
   counterparty: string; text: string; note: string; kind: string; local: boolean;
+  projectId?: string;
   responseWindow?: (columns: number, count: number, scroll: number) => OutputWindow | undefined;
   resultInfo?: string | undefined; delivery?: string; stage?: number; closed?: boolean;
 }
@@ -42,14 +43,15 @@ export interface DashboardView {
   projectId?: string; projectPolicySummary?: string;
 }
 export const taskRows = (view: DashboardView, panel: Panel): RecipeView[] => view.recipes.filter(r => r.direction === panel);
-export function sessionView(session: KitchenSession, notice = '', repository: string | null = null, selected: string | null = null, titleShared = false, taskMode = 'question'): DashboardView {
+export function sessionView(session: KitchenSession, notice = '', repository: string | null = null, selected: string | null = null, titleShared = false, taskMode = 'auto'): DashboardView {
   const engine = session.engine, own = session.store.identity.key, allowance = remainingPercent(engine.allowance), budget = engine.worktime?.snapshot();
   const name = (key?: string): string => !key ? 'unassigned' : key === own ? 'you' : session.membership.state.members.find(m => m.key === key)?.name ?? key.slice(0, 8);
   const recipes: RecipeView[] = [...engine.tasks.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map(task => {
     let textOverride: string | undefined, resultOverride: string | undefined, resultOverridden = false;
     return {
     id: task.id, title: terminalText(task.title), state: task.closed ? 'closed' : task.stage && task.state === 'done' ? task.application?.state === 'conflict' ? 'conflict' : 'awaiting follow-up' : task.state, ...(task.stage ? { stage: task.stage, closed: task.closed ?? false } : {}), day: task.createdAt.slice(0, 10),
-    direction: task.requester === own ? 'outgoing' : 'incoming', counterparty: name(task.requester === own ? task.worker : task.requester),
+    direction: task.requester === own ? 'outgoing' : 'incoming', ...(task.projectId ? { projectId: task.projectId } : {}),
+    counterparty: name(task.requester === own ? task.worker : task.requester),
     get text() { return textOverride ?? detail(task, 'text'); }, set text(value: string) { textOverride = value; },
     responseWindow(columns, count, scroll) { return textOverride === undefined && (task.text || task.stage) ? taskResponse(task).window(columns, count, scroll) : undefined; },
     get note() { return terminalText(task.note); }, kind: task.kind, local: true,
