@@ -10,19 +10,22 @@ concurrency:
   cancel-in-progress: false
 jobs:
   verify:
+    if: github.repository == 'NamelsKing/coding-kitchen' && github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
           package-manager-cache: false
-      - name: Verify release tag
+      - name: Verify release source before running package code
         run: |
-          node --input-type=module -e "import fs from 'node:fs'; const p = JSON.parse(fs.readFileSync('package.json')); if (process.env.GITHUB_REF_NAME !== 'v' + p.version || !/^\\d+\\.\\d+\\.\\d+$/.test(p.version)) throw new Error('Tag must match a stable package version');"
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          node .github/scripts/verify-release.mjs
       - run: npm ci
       - run: npm run check
       - run: npm test
@@ -38,12 +41,15 @@ jobs:
           retention-days: 7
   publish:
     needs: verify
+    if: github.repository == 'NamelsKing/coding-kitchen' && github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     environment: npm
     timeout-minutes: 5
     permissions:
       contents: read
       id-token: write
+    env:
+      NPM_CONFIG_IGNORE_SCRIPTS: 'true'
     steps:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:

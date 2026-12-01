@@ -48,9 +48,16 @@ test('malformed inputs leave no prompt and an overdue acceptance releases the co
     outgoing.dropped.add('task.payload');
     const first = await chief.submit('Withheld input', { worker: cook.key });
     const next = await chief.submit('Ready input', { worker: cook.key });
+    const send = outgoing.send.bind(outgoing);
+    let payloadWithheld = false;
+    outgoing.send = async (key, message) => {
+      await send(key, message);
+      const frame = message as { type: string; taskId?: string };
+      if (frame.type === 'task.payload' && frame.taskId === first.id) payloadWithheld = true;
+    };
     await until(() => cook.tasks.has(first.id) && cook.tasks.has(next.id));
     await cook.accept(first.id);
-    await until(() => first.state === 'cooking');
+    await until(() => first.state === 'cooking' && payloadWithheld);
     outgoing.dropped.delete('task.payload');
     await outgoing.send(cook.key, { type: 'task.payload', taskId: first.id, attempt: first.attempt, prompt: 'Early input', checkpoint: true, note: '' });
     await until(() => s.notices.some(message => message.includes('source/checkpoint is incomplete')));
