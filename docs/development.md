@@ -44,9 +44,20 @@ No npm token or repository secret is required. The publisher is bound to
    `src/cli.tsx` and the dashboard version in `src/ui.tsx` together.
 2. Run the checks above and merge the release commit to `main`.
 3. Tag that commit `vX.Y.Z` matching the package version, and push the tag.
-4. Check the Publish npm workflow, then verify the npm version and provenance.
+4. Review the tag commit and package artifact, then approve the `npm` environment
+   deployment in the Publish npm workflow. Verify the npm version and provenance.
 
-Only matching stable version tags publish. An unprivileged job runs type, unit
+Only the repository owner can create release tags; existing release tags cannot
+be moved or deleted. Main requires CI and owner-reviewed pull requests. The sole
+owner can merge their own pull request after CI passes. Workflow, build and
+ownership changes are covered by CODEOWNERS. All external fork workflows require
+maintainer approval; approving a run allows its untrusted code to execute on a
+fresh GitHub-hosted runner with read-only repository access, without release
+credentials.
+
+Only matching stable version tags from main history reach release checks. The
+`npm` environment accepts only release tags and requires owner approval, including
+owner-triggered runs, before the OIDC publisher starts. An unprivileged job runs type, unit
 and peer checks and packs the release. A separate OIDC job publishes that exact
 tarball with lifecycle scripts disabled. Do not add `NPM_TOKEN` or
 `NODE_AUTH_TOKEN` secrets to this workflow.
