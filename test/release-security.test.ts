@@ -144,7 +144,7 @@ test('workflow policy isolates PR code from repository writes and release author
     assert.deepEqual(Object.keys(workflow.on).sort(), name === 'ci.yml' ? ['pull_request', 'push'] : ['push']);
     for (const [id, job] of Object.entries(workflow.jobs) as [string, any][]) {
       assert.equal(job['runs-on'], 'ubuntu-latest');
-      if (id !== 'publish') {
+      if (name !== 'publish.yml' || id !== 'publish') {
         assert.equal(job.environment, undefined);
         assert.equal(job.permissions, undefined);
       }
